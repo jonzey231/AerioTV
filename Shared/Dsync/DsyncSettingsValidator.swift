@@ -15,7 +15,7 @@ import Foundation
 enum DsyncSettingsValidator {
 
     private static let ENUMS: [String: Set<String>] = [
-        "selectedTheme": ["Aerio", "Midnight", "Sunset", "Forest", "Lavender", "Monochrome", "Light", "Custom"],
+        "selectedTheme": ["Aerio", "Midnight", "Sunset", "Forest", "Lavender", "Monochrome", "Light", "Primetime", "Custom"],
         "appearanceMode": ["dark", "light", "system"],
         "defaultTab": ["", "LiveTV", "DVR", "Movies", "TVShows", "Settings"],
         "timeFormat": ["system", "12", "24"],
@@ -115,6 +115,18 @@ enum DsyncSettingsValidator {
         }
         if BOOLEANS.contains(name) { return value.asBool != nil }
         return false
+    }
+
+    /// Enum settings in `lane` whose stored value is a string this build does not
+    /// know, such as a theme added by a newer app. A build must not push its own
+    /// value over one of these: it cannot read the value, so overwriting it would
+    /// silently undo a newer device's choice. Wrong-typed values are not listed;
+    /// those are corrupt, and the next push is allowed to repair them.
+    static func unknownEnumNames(_ lane: [String: DsyncJSON]) -> Set<String> {
+        Set(lane.compactMap { name, value in
+            guard let allowed = ENUMS[name], let s = value.asStr, !allowed.contains(s) else { return nil }
+            return name
+        })
     }
 
     struct Result: Equatable, Sendable {

@@ -542,6 +542,15 @@ enum DsyncPayloads {
 
     static let SETTINGS_LANES = ["v", "tv", "mobile"]
 
+    /// Names this build must leave out of a settings push because the server
+    /// already holds a value for them that this build cannot read (a setting a
+    /// newer app added). The piece simply does not sync until this build knows
+    /// the value; nothing fails and nothing is overwritten.
+    static func unreadableRemoteNames(_ base: DsyncObject?) -> Set<String> {
+        guard let base, let lanes = decodeSettingsLanes(base) else { return [] }
+        return lanes.values.reduce(into: Set<String>()) { $0.formUnion(DsyncSettingsValidator.unknownEnumNames($1)) }
+    }
+
     static func encodeSettings(_ base: DsyncObject?, owned: Set<String>, values: [String: DsyncJSON]) -> DsyncObject {
         var m = base?["v"]?.asObject ?? DsyncObject()
         for k in values.keys.sorted() where owned.contains(k) { m[k] = values[k] }
