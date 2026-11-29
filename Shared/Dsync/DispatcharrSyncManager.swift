@@ -1936,7 +1936,11 @@ final class DispatcharrSyncManager: ObservableObject {
                 debugLog("[DSYNC] settings: mirror lanes \(laneLine(mirror))")
                 return DsyncPayloads.encodeSettingsLanes(base?.filterKeys { !DsyncPayloads.SETTINGS_LANES.contains($0) }, mirror)
             }
-            let values = DsyncLocal.settingsValues().filter { DsyncSettingsValidator.isOwned($0.0) }
+            // A value the server holds that this build cannot read (a newer app's
+            // theme, say) is left alone: this device does not push over it.
+            let unreadable = DsyncPayloads.unreadableRemoteNames(base)
+            if !unreadable.isEmpty { debugLog("[DSYNC] settings: leaving \(unreadable.sorted().joined(separator: ", ")) (newer value on the server)") }
+            let values = DsyncLocal.settingsValues().filter { DsyncSettingsValidator.isOwned($0.0) && !unreadable.contains($0.0) }
             debugLog("[DSYNC] settings: defaultGroup=\(values.first { $0.0 == "defaultGroup" }?.1.content ?? "")")
             let scopes = DsyncLocal.scopes()
             let lanes = laneValues(values, scopeOf: { DsyncLocal.scopeForName(scopes, $0) }, isTv: DsyncLocal.isTv)
