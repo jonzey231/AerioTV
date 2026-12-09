@@ -1794,10 +1794,13 @@ struct MultiviewTileView: View {
                         .foregroundStyle(.white)
                     // SECURITY: mpv error strings can echo server-controlled
                     // bytes (HTTP error bodies, HLS parse errors, remote URL
-                    // fragments). `verbatim:` disables Markdown interpretation;
-                    // `sanitizedErrorMessage` strips control/bidi chars +
-                    // caps length.
-                    Text(verbatim: Self.sanitizedErrorMessage(message))
+                    // fragments), so the raw text goes to the debug log only
+                    // ([MV-Tile] decode error) and the card shows the plain
+                    // PlaybackFailure sentence for it.
+                    Text(verbatim: PlaybackFailure.userFacing(
+                        message,
+                        content: (tile.kind == .vod || tile.kind == .dvr) ? .title : .channel,
+                        isCatchup: tile.kind == .catchup).fullMessage)
                         .scaledFont(.caption)
                         .foregroundStyle(.white.opacity(0.9))
                         .multilineTextAlignment(.center)

@@ -8579,8 +8579,9 @@ struct EPGGuideView: View {
                 // no longer reached, even with the dev mpv engine on.
                 PlayerSession.shared.beginCatchup(pb)
             } catch {
+                debugLog("[CATCHUP] resolve failed for \(channel.name) \(prog.title): \(error)")
                 catchupErrorTitle = DispatcharrRateLimitCopy.catchupAlertTitle(error)
-                catchupErrorMessage = error.localizedDescription
+                catchupErrorMessage = PlaybackFailure.catchupAlertMessage(error)
             }
         }
     }
