@@ -654,10 +654,31 @@ struct VODDetailView: View {
     private var mergedDirector: String {
         tmdbFirst(tmdbDetails?.director, fullMovie?.director ?? fullSeries?.director ?? "")
     }
-    #if os(tvOS)
-    /// Per-season episode info and the episode card that holds focus
-    /// (drives "In this episode").
+    /// Per-season TMDB episode info (stills on every platform; on tvOS also
+    /// the episode names and the "In this episode" people strip).
     @State private var seasonInfo: [Int: [Int: TMDBService.EpisodeInfo]] = [:]
+
+    private func loadSeasonInfoIfNeeded() async {
+        guard let tv = seriesTMDBID, let series = fullSeries, selectedSeason < series.seasons.count,
+              TMDBPosters.isEnabled, let apiKey = TMDBPosters.apiKey else { return }
+        let n = series.seasons[selectedSeason].seasonNumber
+        guard seasonInfo[n] == nil else { return }
+        let eps = await TMDBService.seasonEpisodes(tvID: tv, season: n, apiKey: apiKey)
+        seasonInfo[n] = Dictionary(uniqueKeysWithValues: eps.map { ($0.episodeNumber, $0) })
+    }
+
+    private func info(for ep: VODEpisode) -> TMDBService.EpisodeInfo? {
+        seasonInfo[ep.seasonNumber]?[ep.episodeNumber]
+    }
+
+    /// Episode thumbnail: TMDB still first (Logan 2026-09-04), provider
+    /// thumbnail as fallback. Android SeriesDetailScreen.episodeStill.
+    private func episodeStillURL(_ ep: VODEpisode) -> URL? {
+        info(for: ep)?.stillPath.flatMap { TMDBService.profileImageURL(path: $0, size: "w780") } ?? ep.posterURL
+    }
+
+    #if os(tvOS)
+    /// The episode card that holds focus (drives "In this episode").
     @FocusState private var focusedEpisodeID: String?
     /// Last episode card that held focus. The people strip keys off this,
     /// not the live focus: keyed off focus it unmounted the instant focus
@@ -828,19 +849,6 @@ struct VODDetailView: View {
         .focusSection()
     }
 
-    private func loadSeasonInfoIfNeeded() async {
-        guard let tv = seriesTMDBID, let series = fullSeries, selectedSeason < series.seasons.count,
-              TMDBPosters.isEnabled, let apiKey = TMDBPosters.apiKey else { return }
-        let n = series.seasons[selectedSeason].seasonNumber
-        guard seasonInfo[n] == nil else { return }
-        let eps = await TMDBService.seasonEpisodes(tvID: tv, season: n, apiKey: apiKey)
-        seasonInfo[n] = Dictionary(uniqueKeysWithValues: eps.map { ($0.episodeNumber, $0) })
-    }
-
-    private func info(for ep: VODEpisode) -> TMDBService.EpisodeInfo? {
-        seasonInfo[ep.seasonNumber]?[ep.episodeNumber]
-    }
-
     /// Card title: the provider's own episode title when it says more than
     /// the show's name, else TMDB's, else "Episode N".
     private func episodeTitle(_ ep: VODEpisode) -> String {
@@ -916,10 +924,8 @@ struct VODDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 32) {
                             ForEach(episodes) { ep in
-                                // TMDB still first (Logan 2026-09-04), provider thumbnail as fallback.
                                 TVEpisodeCard(episode: ep, title: episodeTitle(ep),
-                                              stillURL: info(for: ep)?.stillPath.flatMap {
-                                                  TMDBService.profileImageURL(path: $0, size: "w780") } ?? ep.posterURL,
+                                              stillURL: episodeStillURL(ep),
                                               headers: serverHeaders(),
                                               progress: progressByEpisodeID[ep.id]) {
                                     playEpisode(ep)
@@ -1695,11 +1701,17 @@ struct VODDetailView: View {
             }
         }
         .padding(.bottom, 32)
+        // Same per-season TMDB fetch the tvOS cards use, so the rows can show
+        // TMDB episode stills (GH #121; Android parity).
+        .task(id: "\(seriesTMDBID ?? "")|\(selectedSeason)|\(fullSeries?.seasons.count ?? 0)") {
+            await loadSeasonInfoIfNeeded()
+        }
     }
 
     private func episodeRow(_ ep: VODEpisode) -> some View {
         TVEpisodeRowButton(
             ep: ep,
+            stillURL: episodeStillURL(ep),
             headers: serverHeaders(),
             progress: progressByEpisodeID[ep.id]
         ) {
@@ -2612,6 +2624,8 @@ private struct TVEpisodeRowButton: View {
     /// Re-renders on a live theme change (sync apply, profile switch); the Color tokens read ThemeManager.shared directly.
     @ObservedObject private var themeLive = ThemeManager.shared
     let ep: VODEpisode
+    /// TMDB still first, else the provider thumbnail (`ep.posterURL`).
+    let stillURL: URL?
     let headers: [String: String]
     /// Optional resume/watched state. v1.6.8: lets the row surface a
     /// "Currently Watching" / "Watched" pill badge so users arriving
@@ -2628,7 +2642,7 @@ private struct TVEpisodeRowButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                AuthPosterImage(url: ep.posterURL, headers: headers)
+                AuthPosterImage(url: stillURL, headers: headers)
                     .aspectRatio(contentMode: .fill)
                     .frame(width: 96, height: 54)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
