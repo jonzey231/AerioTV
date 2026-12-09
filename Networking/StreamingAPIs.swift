@@ -6834,6 +6834,37 @@ enum CatchupError: LocalizedError {
     }
 }
 
+extension PlaybackFailure {
+    /// Body of the catch-up failure alert (channel list and guide). The
+    /// app's own catch-up, rate-limit, and rejected-key sentences stay as
+    /// they are; every other error (network, HTTP, decoding, anything that
+    /// could echo a server body or host) reads as its PlaybackFailure
+    /// sentence. The raw error stays in the debug log at the call site.
+    static func catchupAlertMessage(_ error: Error) -> String {
+        if let e = error as? CatchupError, let text = e.errorDescription { return text }
+        var current: Error? = error
+        var depth = 0
+        while let e = current, depth < 8 {
+            if let gate = e as? DispatcharrGateError, let text = gate.errorDescription { return text }
+            if let final = e as? RateLimitedFinal, let text = final.errorDescription { return text }
+            current = (e as NSError).userInfo[NSUnderlyingErrorKey] as? Error
+            depth += 1
+        }
+        let category: PlaybackFailureCategory
+        switch error as? APIError {
+        case .unauthorized?: category = .accessDenied(status: 401)
+        case .forbidden?: category = .accessDenied(status: 403)
+        case .serverError(let code)? where (500...599).contains(code): category = .serverError(status: code)
+        case .serverError?: category = .generic
+        case .timeout?: category = .unreachable
+        case .networkError(let inner)?: category = classify(error: inner)
+        case .some: category = .generic
+        case nil: category = classify(error: error)
+        }
+        return text(for: category, content: .channel).fullMessage
+    }
+}
+
 /// Builds and resolves XC/Dispatcharr timeshift URLs. Mirrors the shipped
 /// AerioTV-Android implementation (CatchupUrlBuilder + CatchupPlaybackResolver)
 /// so the two platforms speak the identical protocol:
