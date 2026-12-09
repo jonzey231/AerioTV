@@ -1148,9 +1148,11 @@ final class PlayerProgressStore: ObservableObject, @unchecked Sendable {
 // MARK: - Shared Error UI
 private struct StreamErrorView: View {
     let title: String
+    /// Plain viewer copy (PlaybackFailure or a stop notice). The attempt
+    /// list (stream URLs) and the raw engine error are no longer shown or
+    /// copied: a screenshot must never expose the user's server address.
+    /// Both stay in the debug log.
     let message: String
-    @ObservedObject var logStore: AttemptLogStore
-    @Binding var didCopyErrorDetails: Bool
     let onClose: () -> Void
     /// Non-nil enables the Retry button AND a 10s auto-retry countdown
     /// (the error state remounts the player, so each failed retry lands
@@ -1175,43 +1177,11 @@ private struct StreamErrorView: View {
                         .scaledFont(.title2.bold())
                         .foregroundColor(.white)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("ATTEMPTS")
-                            .scaledFont(.system(size: 10, weight: .bold))
-                            .foregroundColor(.gray)
-
-                        ForEach(Array(logStore.lines.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .scaledFont(.system(size: 10, design: .monospaced))
-                                .foregroundColor(line.hasPrefix("✓") ? .green : .yellow)
-                                #if os(iOS)
-                                .textSelection(.enabled)
-                                #endif
-                        }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.07))
-                    .cornerRadius(8)
-                    .padding(.horizontal, 20)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("ERROR")
-                            .scaledFont(.system(size: 10, weight: .bold))
-                            .foregroundColor(.gray)
-
-                        Text(message)
-                            .scaledFont(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.85))
-                            #if os(iOS)
-                            .textSelection(.enabled)
-                            #endif
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.07))
-                    .cornerRadius(8)
-                    .padding(.horizontal, 20)
+                    Text(verbatim: message)
+                        .scaledFont(.system(size: 15))
+                        .foregroundColor(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
 
                     if onRetry != nil, retryCountdown > 0 {
                         Text(PlaybackFailureCopy.retrying(retryCountdown))
@@ -1228,20 +1198,6 @@ private struct StreamErrorView: View {
                             .foregroundColor(.accentColor)
                         }
 
-                        Button("Copy to Clipboard") {
-                            let text = "ATTEMPTS\n" + logStore.lines.joined(separator: "\n") +
-                                       "\n\nERROR\n" + message
-                            #if os(iOS)
-                            UIPasteboard.general.string = text
-                            #endif
-                            didCopyErrorDetails = true
-                            Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                                didCopyErrorDetails = false
-                            }
-                        }
-                        .foregroundColor(.accentColor)
-
                         Button("Close") {
                             autoRetryTask?.cancel()
                             onClose()
@@ -1249,13 +1205,6 @@ private struct StreamErrorView: View {
                         .foregroundColor(.accentColor)
                     }
                     .padding(.top, 8)
-
-                    if didCopyErrorDetails {
-                        Text("Copied!")
-                            .scaledFont(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.green)
-                            .padding(.top, 4)
-                    }
 
                     Spacer(minLength: 40)
                 }
@@ -1474,6 +1423,10 @@ private struct PlayerRootView: View {
 
     @State private var state: PlayState = .loading
     @State private var lastError: String = ""
+    /// lastError is a stop notice's own text (connection limit, stream
+    /// ended, key held), shown as is; otherwise it is a raw engine error
+    /// that is mapped through PlaybackFailure.
+    @State private var lastErrorIsNotice = false
     /// Per-player guard for the one-shot LAN/WAN failover. The MPV
     /// coordinator only calls `onFatalError` after ALL its built-in
     /// retries (URL-list failover, loadFailureRetry backoff, premature-end
@@ -1642,6 +1595,10 @@ private struct PlayerRootView: View {
             progressStore: progressStore,
             logStore: logStore,
             onFatalError: { err in
+                // The raw engine error is never on screen (StreamErrorView
+                // shows the PlaybackFailure sentence); the log keeps it.
+                debugLog("[MPV-ERR] player error screen: \(err)")
+                lastErrorIsNotice = false
                 if !didAttemptPlayFailover, isLive {
                     didAttemptPlayFailover = true
                     Task { @MainActor in
@@ -1883,8 +1840,12 @@ private struct PlayerRootView: View {
 
             case .error:
                 StreamErrorView(
-                    title: title, message: lastError.isEmpty ? "Playback failed." : lastError,
-                    logStore: logStore, didCopyErrorDetails: $didCopyErrorDetails,
+                    title: title,
+                    message: lastErrorIsNotice ? lastError : PlaybackFailure.userFacing(
+                        lastError,
+                        content: (vodID != nil || isDVR || (!isLive && catchup == nil)) ? .title : .channel,
+                        isCatchup: catchup != nil,
+                        retryNowAvailable: true).fullMessage,
                     onClose: onDismiss,
                     // Retry remounts the player (the .error case removed
                     // it from the hierarchy, so flipping back to .playing
@@ -1894,6 +1855,7 @@ private struct PlayerRootView: View {
                     onRetry: {
                         didAttemptPlayFailover = false
                         lastError = ""
+                        lastErrorIsNotice = false
                         state = .playing
                     }
                 )
@@ -1907,6 +1869,7 @@ private struct PlayerRootView: View {
             debugLog("[LIMIT] player screen showing \(notice.kind.rawValue) notice")
             didAttemptPlayFailover = true
             lastError = notice.text
+            lastErrorIsNotice = true
             state = .error
         }
         // Offset and opacity applied to the whole view (including the black background) so the

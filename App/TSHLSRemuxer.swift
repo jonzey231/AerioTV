@@ -6136,9 +6136,10 @@ struct AVPlayerMultiviewTile: View {
     @State private var mkvServer: MKVVODServer?
     @State private var statusText: String?
     /// Terminal playback failure shown when mpv is disabled: a plain
-    /// English explanation plus the raw internal reason in small print
-    /// (users report bugs with screenshots - the diagnostic line is the
-    /// iteration hook). Distinct from statusText, which means loading.
+    /// English explanation (PlaybackFailure). The raw internal reason goes
+    /// to the debug log only: a user's screenshot of the card must never
+    /// show their server address or a raw player error. Distinct from
+    /// statusText, which means loading.
     struct TileError {
         let title: String
         let message: String
@@ -6146,7 +6147,6 @@ struct AVPlayerMultiviewTile: View {
         /// nil outside a version-switching session. Field ask
         /// 2026-08-26: the card must say WHICH version failed.
         let version: String?
-        let diagnostic: String
     }
     @State private var tileError: TileError?
     /// One silent re-index retry per stream URL for index/media
@@ -6526,11 +6526,6 @@ struct AVPlayerMultiviewTile: View {
                             .scaledFont(.caption)
                             .foregroundColor(.white.opacity(0.7))
                     }
-                    Text(tileError.diagnostic)
-                        .scaledFont(.caption2)
-                        .foregroundColor(.white.opacity(0.45))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(3)
                 }
                 .padding(36)
             }
@@ -7273,7 +7268,7 @@ struct AVPlayerMultiviewTile: View {
     private func markLiveFailure(_ reason: String) {
         guard !isVOD, !isDVR, catchup == nil else { return }
         failedChannelID = sessionRetainChannelID ?? channelID
-        let message = Self.userFacingError(reason).message
+        let message = failureText(reason, retryNowAvailable: true).fullMessage
         if progressStore.liveFailureMessage != message { progressStore.liveFailureMessage = message }
         RadioModeSession.shared.noteTileFailure(tileID: tileID, message: message)
     }
@@ -7680,11 +7675,11 @@ struct AVPlayerMultiviewTile: View {
         return false
     }
 
+    /// "Server: <reason>. <tail>" only when the server's words are safe
+    /// to show (PlaybackFailure.displayableServerReason); otherwise the
+    /// category sentence. serverReason only comes from a live 503.
     private static func serverStatus(_ serverReason: String, _ tail: String) -> String {
-        var text = serverReason.trimmingCharacters(in: .whitespacesAndNewlines)
-        while text.hasSuffix(".") { text = String(text.dropLast()) }
-        guard let first = text.first else { return tail }
-        return "Server: \(first.uppercased())\(text.dropFirst()). \(tail)"
+        PlaybackFailure.statusLine(serverReason: serverReason, httpStatus: 503, tail: tail)
     }
 
     /// A 503 the server explained as "nothing available here" (no
@@ -8223,100 +8218,25 @@ struct AVPlayerMultiviewTile: View {
         // loop can't keep hammering dead segment builds every 5s.
         mkvServer?.stop()
         remuxer?.stop()
-        let friendly = Self.userFacingError(reason)
+        let friendly = failureText(reason)
+        // The raw reason is never on screen; this line keeps it for every
+        // path to the card (rate limit and held key included).
+        debugLog("[AVP-NO-MPV] error card \"\(friendly.title)\" channel=\(channelName) reason=\(reason)")
         if !isVOD, !isDVR, catchup == nil { markLiveFailure(reason) }
         tileError = TileError(title: friendly.title,
-                              message: message ?? friendly.message,
-                              version: version,
-                              diagnostic: reason)
+                              message: message ?? friendly.fullMessage,
+                              version: version)
     }
 
-    /// Map internal failure reasons to something a viewer can act on.
-    /// The raw reason still shows in the small diagnostic line.
-    private static func userFacingError(_ reason: String) -> (title: String, message: String) {
-        let r = reason.lowercased()
-        if r.contains("archive unavailable") {
-            return ("Not Available in the Archive",
-                    "The provider has no recording for this time. The channel advertises "
-                    + "more catch-up days than its archive actually holds; try a more recent program.")
-        }
-        func codecName(_ marker: String) -> String {
-            // "audio codec A_DTS" / "video codec V_MS/VFW/FOURCC"
-            guard let range = reason.range(of: marker, options: .caseInsensitive) else { return "" }
-            let raw = reason[range.upperBound...].trimmingCharacters(in: .whitespaces)
-            return raw.replacingOccurrences(of: "A_", with: "")
-                .replacingOccurrences(of: "V_", with: "")
-                .replacingOccurrences(of: "MPEGH/ISO/", with: "")
-                .replacingOccurrences(of: "MPEG4/ISO/", with: "")
-        }
-        if r.contains("unsupported codec: mpeg-2") {
-            // OTA/ATSC broadcast channels (field 2026-08-31, second tester:
-            // every OTA channel failed with a generic card). Apple silicon
-            // has no MPEG-2 decoder; name the real constraint instead of
-            // implying the channel is broken.
-            return ("Channel Not Supported",
-                    "This channel broadcasts MPEG-2 video (over-the-air TV), "
-                    + "which this device can't decode natively. See the "
-                    + "OTA / HDHomeRun section of the AerioTV GitHub README "
-                    + "for a Dispatcharr Stream Profile that fixes this.")
-        }
-        if r.contains("range fetch http 503") || r.contains("range fetch http 502") {
-            // Tester 2026-09-01 (iPad over VPN, 1.8.23): every VOD copy on
-            // every provider failed at prepare with HTTP 503 from the
-            // Dispatcharr VOD proxy, and the card said "the connection to
-            // the provider stalled", which implies a link problem the user
-            // cannot act on. A 503 at prepare means the SERVER refused to
-            // open the file (provider connection limit reached, or the
-            // proxy busy); name that so the user checks the right thing.
-            return ("Server Busy",
-                    "The server could not open this video (HTTP 503). This usually means the provider's connection limit is reached or the server is busy. Wait a moment and try again, or check the provider's active connections.")
-        }
-        if r.contains("audio codec") {
-            let codec = codecName("audio codec ")
-            return ("Audio Not Supported",
-                    "This copy's audio format (\(codec)) can't be decoded by this device's native player. Try another version if one is available.")
-        }
-        if r.contains("video codec") {
-            let codec = codecName("video codec ")
-            return ("Video Not Supported",
-                    "This copy's video format (\(codec)) can't be decoded by this device's native player. Try another version if one is available.")
-        }
-        if r.contains("no cues") || r.contains("empty cues") {
-            return ("File Can't Be Streamed",
-                    "This copy is missing its seek index, so it can't be streamed. Try another version if one is available.")
-        }
-        if r.contains("contentencodings") {
-            return ("File Can't Be Streamed",
-                    "This copy uses compressed or encrypted tracks that can't be streamed. Try another version if one is available.")
-        }
-        if r.contains("file changed upstream") {
-            return ("Stream Changed",
-                    "The provider replaced this file while it was playing. Play again to pick up the new copy, or try another version.")
-        }
-        if r.contains("no video samples") || r.contains("segment build failures") {
-            return ("Stream Mismatch",
-                    "The provider is sending media that doesn't match this copy's index (it may be failing over between sources). Try another version or play again.")
-        }
-        if r.contains("playback frozen") {
-            return ("Playback Stalled",
-                    "Playback stopped advancing and couldn't recover. Play again, or try another version if one is available.")
-        }
-        if r.contains("ingest failed: http 404") {
-            return ("Channel Unavailable",
-                    "The server no longer offers this stream. Event channels disappear when their coverage ends; the channel list is refreshing now, so check the guide again in a moment.")
-        }
-        if r.contains("timed out") || r.contains("stream failed")
-            || r.contains("stream cancelled") || r.contains("range fetch http")
-            || r.contains("persistent fetch error") {
-            return ("Connection Problem",
-                    "The connection to the provider stalled. Check the source and try again.")
-        }
-        if r.contains("never became ready") || r.contains("no video size") {
-            return ("Playback Didn't Start",
-                    "The stream loaded but never produced playable video. Try again, or try another version if one is available.")
-        }
-        return ("Unable to Play",
-                "This stream couldn't be played by the native engine.")
+    /// Viewer copy for a failure reason (PlaybackFailure): channel wording
+    /// for live and catch-up, title wording for movies, episodes, and
+    /// recordings.
+    private func failureText(_ reason: String, retryNowAvailable: Bool = false) -> PlaybackFailureText {
+        PlaybackFailure.userFacing(reason,
+                                   content: (isVOD || isDVR) ? .title : .channel,
+                                   isCatchup: catchup != nil,
+                                   receivedData: firstByteSeen || progressStore.currentMs > 0,
+                                   retryNowAvailable: retryNowAvailable)
     }
 
     #if os(iOS)
