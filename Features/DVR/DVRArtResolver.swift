@@ -178,7 +178,11 @@ final class DVRArtResolver: ObservableObject {
 
     func resolve(_ recordings: [Recording], modelContext: ModelContext) {
         let todo = recordings.filter { rec in
-            needsWork(rec) && !attempted.contains(rec.id)
+            #if DEBUG
+            // The DVR fixture is offline by design: no lookups for its rows.
+            if DVRFixture.isFixture(rec.serverID) { return false }
+            #endif
+            return needsWork(rec) && !attempted.contains(rec.id)
                 && !rec.programTitle.trimmingCharacters(in: .whitespaces).isEmpty
         }
         guard !todo.isEmpty else { return }
