@@ -310,6 +310,17 @@ enum PlaybackFailure {
         return "\(text(for: category, content: content).message) \(tail)"
     }
 
+    /// The grey second line under a live tile's spinner while its standing
+    /// retry waits to reconnect: the failure's one-sentence message in
+    /// place of "Connecting to server". nil (keep the normal line) with no
+    /// failure, or when the status line above already explains it: the
+    /// server's own words ("Server: ...") or the same sentence.
+    static func retryDetailLine(statusText: String, failureMessage: String?) -> String? {
+        guard let failureMessage, !failureMessage.isEmpty else { return nil }
+        if statusText.hasPrefix("Server: ") || statusText.contains(failureMessage) { return nil }
+        return failureMessage
+    }
+
     // MARK: - Parsing helpers
 
     /// The first "HTTP nnn" status in a reason.

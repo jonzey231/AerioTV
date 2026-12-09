@@ -977,6 +977,10 @@ final class PlayerProgressStore: ObservableObject, @unchecked Sendable {
     /// terminal card) and has not shown a frame since: the user-facing
     /// error text. Nil while the stream plays. Radio Mode reads it.
     @Published var liveFailureMessage: String? = nil
+    /// Same lifetime as `liveFailureMessage`, but the message sentence only
+    /// (no action): the grey line under the tile spinner during the
+    /// standing retry reads it in place of "Connecting to server".
+    @Published var liveFailureDetail: String? = nil
     /// Set by the AVPlayer tile: one fresh tune of the failed channel.
     var liveFailureRetryAction: (() -> Void)?
     /// True once the live pipeline has confirmed the picture is wedged: mpv
