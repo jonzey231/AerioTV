@@ -5745,11 +5745,19 @@ struct LoadingDetailLine: View {
     /// Current status text, watched only for the failover step ("Trying
     /// another stream..."), which restarts the waiting counter.
     let statusText: String
+    /// Small tile (Multiview grid cell): fewer lines for a failure sentence.
+    var compact: Bool = false
+    /// Live standing retry: the failure's one sentence, shown in place of
+    /// "Connecting to server" (PlaybackFailure.retryDetailLine). Polled on
+    /// every tick; nil outside a standing retry, so a first connect and
+    /// the fast retries keep the normal line.
+    var failureDetail: () -> String? = { nil }
     /// Polled on every tick; never captured, because the tile's byte
     /// source can be swapped out under it (failover, MKV -> direct).
     let sample: () -> LoadingDetailSample
 
     @State private var detail: String?
+    @State private var showsFailure = false
     @State private var appearedAt = Date()
     /// Fallback connection clock for sources with no response timestamp,
     /// and the failover step's restart point.
@@ -5762,7 +5770,11 @@ struct LoadingDetailLine: View {
             .scaledFont(.caption2)
             .foregroundColor(.white.opacity(0.55))
             .monospacedDigit()
-            .lineLimit(1)
+            // A failure sentence wraps like the status line above it
+            // (whole words); the byte counter stays one line.
+            .multilineTextAlignment(.center)
+            .lineLimit(showsFailure ? (compact ? 2 : 3) : 1)
+            .padding(.horizontal, showsFailure ? TileMessageInsets.text(compact: compact) : 0)
             .opacity(detail == nil ? 0 : 1)
             .onAppear { appearedAt = Date(); refresh() }
             .onReceive(tick) { _ in refresh() }
@@ -5775,6 +5787,15 @@ struct LoadingDetailLine: View {
     }
 
     private func refresh() {
+        let s = sample()
+        // Standing retry with nothing connected: say why the channel is
+        // not playing. Not held back; the tile already failed.
+        if !s.connected, let failure = failureDetail() {
+            if !showsFailure { showsFailure = true }
+            if failure != detail { detail = failure }
+            return
+        }
+        if showsFailure { showsFailure = false }
         // Held back 3 s: a tune that completes promptly never shows a
         // line at all, so the detail only appears when there is genuinely
         // something to explain.
@@ -5782,7 +5803,6 @@ struct LoadingDetailLine: View {
             if detail != nil { detail = nil }
             return
         }
-        let s = sample()
         var next: String
         if !s.connected {
             next = "Connecting to server"
@@ -6505,7 +6525,15 @@ struct AVPlayerMultiviewTile: View {
                         .multilineTextAlignment(.center)
                         .lineLimit(isSoleTile ? nil : 3)
                         .padding(.horizontal, TileMessageInsets.text(compact: !isSoleTile))
-                    LoadingDetailLine(statusText: statusText) { loadingDetailSample() }
+                    // Polled like the byte sample: the store is not
+                    // observed by this view.
+                    LoadingDetailLine(statusText: statusText,
+                                      compact: !isSoleTile,
+                                      failureDetail: { [progressStore] in
+                                          PlaybackFailure.retryDetailLine(
+                                              statusText: statusText,
+                                              failureMessage: progressStore.liveFailureDetail)
+                                      }) { loadingDetailSample() }
                 }
                 .padding(.horizontal, TileMessageInsets.stack(compact: !isSoleTile))
             }
@@ -7268,14 +7296,17 @@ struct AVPlayerMultiviewTile: View {
     private func markLiveFailure(_ reason: String) {
         guard !isVOD, !isDVR, catchup == nil else { return }
         failedChannelID = sessionRetainChannelID ?? channelID
-        let message = failureText(reason, retryNowAvailable: true).fullMessage
+        let text = failureText(reason, retryNowAvailable: true)
+        let message = text.fullMessage
         if progressStore.liveFailureMessage != message { progressStore.liveFailureMessage = message }
+        if progressStore.liveFailureDetail != text.message { progressStore.liveFailureDetail = text.message }
         RadioModeSession.shared.noteTileFailure(tileID: tileID, message: message)
     }
 
     /// The stream plays again (first frame) or the tile tuned another
     /// channel: the failure display comes down.
     private func clearLiveFailureDisplay(_ why: String) {
+        if progressStore.liveFailureDetail != nil { progressStore.liveFailureDetail = nil }
         guard progressStore.liveFailureMessage != nil else { return }
         progressStore.liveFailureMessage = nil
         RadioModeSession.shared.noteTileFailureCleared(tileID: tileID, why: why)

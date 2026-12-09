@@ -4993,6 +4993,30 @@ do {
     expectEq(P.statusLine(serverReason: "Upstream 10.1.2.3 returned 500", httpStatus: 503, tail: "Reconnecting..."),
              "The server couldn't start this channel. (Error 503) Reconnecting...", "status: unsafe reason becomes the category")
     expectEq(P.statusLine(serverReason: nil, httpStatus: 503, tail: "Reconnecting..."), "Reconnecting...", "status: no reason")
+    // Standing retry: the grey second line names the failure.
+    let refused = P.userFacing("ingest failed: Could not connect to the server.", content: .channel).message
+    expectEq(P.retryDetailLine(statusText: "Reconnecting...", failureMessage: refused),
+             "AerioTV can't reach your server right now.", "retry detail: refused")
+    expectEq(P.retryDetailLine(statusText: "Reconnecting...",
+                               failureMessage: P.userFacing("ingest failed: HTTP 403", content: .channel).message),
+             "The server refused access to this channel. (Error 403)", "retry detail: 403")
+    expectEq(P.retryDetailLine(statusText: "Channel unavailable. Retrying...",
+                               failureMessage: P.userFacing("HTTP 503", content: .channel).message),
+             "The server couldn't start this channel. (Error 503)", "retry detail: 503 empty body")
+    expectEq(P.retryDetailLine(statusText: "Reconnecting...",
+                               failureMessage: P.userFacing("ingest failed: The request timed out.", content: .channel,
+                                                            receivedData: true).message),
+             "The server isn't sending any video for this channel.", "retry detail: no data")
+    expectEq(P.retryDetailLine(statusText: "Reconnecting...",
+                               failureMessage: P.userFacing("ingest failed: The Internet connection appears to be offline.",
+                                                            content: .channel).message),
+             "This device is offline.", "retry detail: offline")
+    expectEq(P.retryDetailLine(statusText: "Reconnecting...", failureMessage: nil), nil, "retry detail: no failure")
+    expectEq(P.retryDetailLine(statusText: "Server: Channel is stopping. Reconnecting...", failureMessage: refused), nil,
+             "retry detail: server reason already shown")
+    expectEq(P.retryDetailLine(statusText: "The server couldn't start this channel. (Error 503) Reconnecting...",
+                               failureMessage: "The server couldn't start this channel. (Error 503)"), nil,
+             "retry detail: sentence already on the status line")
 }
 
 print(failures == 0 ? "\nALL TESTS PASSED" : "\n\(failures) FAILURES")
