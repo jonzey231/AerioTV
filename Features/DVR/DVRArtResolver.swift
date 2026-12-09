@@ -42,18 +42,22 @@ enum DVRClassifier {
 
     /// Memoised per recording and inputs: the tab classifies every row on
     /// each render, and the newscast regex is the expensive part.
-    nonisolated(unsafe) private static var memo: [String: DVRContentKind] = [:]
+    /// Keyed by recording id with a hash of the raw inputs, checked BEFORE
+    /// any lowercasing (#127: the old string key lowercased four strings per
+    /// row on every lookup, hit or miss).
+    nonisolated(unsafe) private static var memo: [UUID: (inputs: Int, kind: DVRContentKind)] = [:]
 
     static func kind(for rec: Recording) -> DVRContentKind {
-        let category = (rec.epgCategory ?? "").lowercased()
-        let title = rec.programTitle.lowercased()
-        let sub = (rec.subTitle ?? "").lowercased()
-        let desc = rec.programDescription.lowercased()
-        let key = "\(rec.id)|\(category)|\(title)|\(sub)|\(desc.hashValue)|\(rec.seasonNumber ?? -1)|\(rec.episodeNumber ?? -1)"
-        if let k = memo[key] { return k }
-        let k = classify(category: category, title: title, sub: sub, desc: desc, rec: rec)
+        var h = Hasher()
+        h.combine(rec.epgCategory); h.combine(rec.programTitle); h.combine(rec.subTitle)
+        h.combine(rec.programDescription); h.combine(rec.seasonNumber); h.combine(rec.episodeNumber)
+        h.combine(rec.scheduledStart); h.combine(rec.scheduledEnd)
+        let inputs = h.finalize()
+        if let hit = memo[rec.id], hit.inputs == inputs { return hit.kind }
+        let k = classify(category: (rec.epgCategory ?? "").lowercased(), title: rec.programTitle.lowercased(),
+                         sub: (rec.subTitle ?? "").lowercased(), desc: rec.programDescription.lowercased(), rec: rec)
         if memo.count > 2000 { memo.removeAll() }
-        memo[key] = k
+        memo[rec.id] = (inputs, k)
         return k
     }
 
@@ -193,8 +197,17 @@ final class DVRArtResolver: ObservableObject {
             await previous?.value
             var resolved = 0
             var changed = false
+            // Saves land every 10 rows and at the end (#127): a save per row
+            // refreshed the DVR tab's recordings query about every 120 ms.
+            var unsaved = 0
+            func flush() {
+                guard modelContext.hasChanges else { return }
+                try? modelContext.save()
+                changed = true
+                unsaved = 0
+            }
             for rec in todo {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { flush(); return }
                 let hadArt = hasPoster(rec)
                 let url = hadArt ? nil : await resolveOne(rec, modelContext: modelContext)
                 if hadArt {
@@ -210,9 +223,11 @@ final class DVRArtResolver: ObservableObject {
                 guard rec.modelContext != nil, !rec.isDeleted else { continue }
                 if let url { rec.posterURL = url; resolved += 1 }
                 if let b { rec.backdropURL = b }
-                if modelContext.hasChanges { try? modelContext.save(); changed = true }
+                if modelContext.hasChanges { unsaved += 1 }
+                if unsaved >= 10 { flush() }
                 try? await Task.sleep(for: .milliseconds(120))
             }
+            flush()
             // One re-render per pass, and only when something landed: a bump
             // per recording re-rendered the tab eight times while it was
             // fading in (DVR-PERF trace 2026-09-05 15:05).
