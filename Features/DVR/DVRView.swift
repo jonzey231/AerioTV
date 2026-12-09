@@ -524,6 +524,9 @@ struct DVRView: View {
 
     private func reconcile() async {
         guard let active = activeServer, active.type == .dispatcharrAPI else { return }
+        #if DEBUG
+        if DVRFixture.isFixture(active.id.uuidString) { return }
+        #endif
         let api = DispatcharrAPI(baseURL: active.effectiveBaseURL,
                                  auth: .apiKey(active.effectiveApiKey),
                                  userAgent: active.effectiveUserAgent,
@@ -2403,3 +2406,129 @@ private struct DVRSegmentPillButtonStyle: ButtonStyle {
     }
 }
 #endif
+
+// MARK: - DEBUG fixture
+
+#if DEBUG
+/// DEBUG-only DVR load fixture (jonzey231/AerioTV#127): launch with
+/// `-AerioDVRFixture 200` to show the DVR tab with that many generated
+/// recordings and no server at all, so the tab's focus and scroll cost can
+/// be measured on a simulator. Everything lives in an in-memory SwiftData
+/// container handed to DVRView only: nothing is written to the app's store,
+/// nothing touches the network (the art resolver and the reconcile skip the
+/// fixture server), and the next launch without the argument shows the
+/// user's own data untouched. Compiled out of Release.
+@MainActor
+enum DVRFixture {
+    static let serverID = UUID(uuidString: "00000000-0000-4000-8000-0000000DF127")!
+
+    /// Recording count from the launch argument (argument domain only, never
+    /// persisted); nil when the fixture is off.
+    static let count: Int? = {
+        let n = UserDefaults.standard.integer(forKey: "AerioDVRFixture")
+        return n > 0 ? min(n, 2000) : nil
+    }()
+
+    static var isActive: Bool { count != nil }
+
+    static func isFixture(_ serverID: String) -> Bool { serverID == Self.serverID.uuidString }
+
+    static let container: ModelContainer? = {
+        guard let count else { return nil }
+        let schema = Schema([ServerConnection.self, ChannelGroup.self, Channel.self, EPGProgram.self,
+                             M3UPlaylist.self, EPGSource.self, WatchProgress.self, WatchlistEntry.self,
+                             Recording.self])
+        guard let container = try? ModelContainer(
+            for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true)) else { return nil }
+        let ctx = container.mainContext
+        let server = ServerConnection(name: "DVR Fixture", type: .dispatcharrAPI, baseURL: "")
+        server.id = serverID
+        ctx.insert(server)
+        for rec in makeRecordings(count) { ctx.insert(rec) }
+        try? ctx.save()
+        debugLog("[DVR-FIXTURE] in-memory store with \(count) recording(s)")
+        return container
+    }()
+
+    private static let titleA = ["Copper", "Silent", "Northern", "Hollow", "Bright", "Velvet", "Iron", "Paper",
+                                 "Amber", "Quiet", "Crimson", "Hidden", "Open", "Little", "Golden", "Distant",
+                                 "Winter", "Glass", "Second", "Wild"]
+    private static let titleB = ["Lantern", "Harbor", "Orchard", "Garden", "Kitchen", "Valley", "Workshop",
+                                 "Frontier", "Archive", "Station", "Signal", "Lighthouse", "Meadow", "Circuit",
+                                 "Atlas", "Bridge", "Canyon", "Journey"]
+    private static let channels = ["Riverbend One", "Meridian Plus", "Northwind 4", "Lakeside East",
+                                   "Cedar Valley 7", "Harborview HD", "Pinecrest 12", "Summit Two",
+                                   "Bluewater 9", "Oakridge Classic"]
+    private static let categories = ["Drama", "Comedy", "Documentary", "Movie", "Kids", "Reality", "Mystery",
+                                     "Cooking", "Travel", "Animation"]
+    private static let subtitles = ["The Long Road", "First Light", "A New Plan", "Lost and Found",
+                                    "Homecoming", "The Last Page", "Small Hours", "Turning Point"]
+
+    private static func makeRecordings(_ count: Int) -> [Recording] {
+        let now = Date()
+        let hour: TimeInterval = 3600
+        var out: [Recording] = []
+        for i in 0..<count {
+            let title = "The \(titleA[i % titleA.count]) \(titleB[(i * 7 / 3) % titleB.count])"
+            let channel = channels[(i * 3) % channels.count]
+            let category = categories[(i * 5) % categories.count]
+            let isMovie = category == "Movie"
+            let length: TimeInterval = isMovie ? 2 * hour : (i % 3 == 0 ? hour : hour / 2)
+            // Roughly 35% completed, 60% scheduled, a few recording now, a
+            // few interrupted or failed.
+            let bucket = i % 20
+            let status: RecordingStatus
+            let start: Date
+            switch bucket {
+            case 0: status = .recording; start = now.addingTimeInterval(-length / 3)
+            case 1: status = i % 40 == 1 ? .interrupted : .failed
+                start = now.addingTimeInterval(-Double(i + 3) * 5 * hour)
+            case 2...8: status = .completed; start = now.addingTimeInterval(-Double(i + 2) * 3 * hour)
+            default: status = .scheduled; start = now.addingTimeInterval(Double(i + 1) * 2 * hour)
+            }
+            let rec = Recording(
+                channelID: "fixture-\(i % channels.count)",
+                channelName: channel,
+                programTitle: title,
+                programDescription: "An invented \(category.lowercased()) program generated for the DVR fixture, item \(i). "
+                    + "It has a description long enough to wrap onto a few lines in Program Info.",
+                scheduledStart: start,
+                scheduledEnd: start.addingTimeInterval(length),
+                destination: .dispatcharrServer,
+                status: status,
+                remoteRecordingID: 900_000 + i,
+                dispatcharrFileURL: "/api/channels/recordings/\(900_000 + i)/file/",
+                fileSizeBytes: status == .completed ? Int64(1_000_000_000 + i) : 0,
+                serverID: serverID.uuidString,
+                failureReason: status == .failed ? "No data was written" : nil)
+            rec.epgCategory = category
+            if !isMovie {
+                rec.seasonNumber = 1 + i % 6
+                rec.episodeNumber = 1 + i % 22
+                rec.subTitle = subtitles[i % subtitles.count]
+            }
+            // Distinct creation order so the @Query sort is stable.
+            rec.createdAt = now.addingTimeInterval(-Double(i))
+            out.append(rec)
+        }
+        return out
+    }
+}
+#endif
+
+extension View {
+    /// DEBUG builds launched with `-AerioDVRFixture N` hand DVRView the
+    /// fixture's in-memory store; every other build is unchanged.
+    @ViewBuilder
+    func dvrFixtureContainer() -> some View {
+        #if DEBUG
+        if let container = DVRFixture.container {
+            self.modelContainer(container)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
