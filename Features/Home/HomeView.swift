@@ -7103,13 +7103,11 @@ struct MainTabView: View {
         }
     }
 
-    /// A fullscreen player (live, catch-up, VOD in the container player) is
-    /// on screen. The dock cards and the Control-a-TV button belong above
-    /// the tab bar on browse screens, never over the video (Logan
-    /// 2026-10-05: the cast card drew over a fullscreen catch-up on iPad).
+    /// The dock cards and the Control-a-TV button belong above the tab bar
+    /// on browse screens, never over the video (Logan 2026-10-05: the cast
+    /// card drew over a fullscreen catch-up on iPad).
     private var playerFullscreen: Bool {
-        !nowPlaying.isMinimized
-            && (nowPlaying.playingItem != nil || playerSession.mode != .idle)
+        playerSession.isFullscreenPlayerUp
     }
 
     /// iPad dock card width (Logan 2026-10-05): exactly the measured tab

@@ -71,9 +71,10 @@ final class ChannelNumberEntry: ObservableObject {
     private var lastEvent: (character: Character, at: Date)?
 
     #if os(tvOS)
-    private lazy var selectPressCommit = SelectPressCommitInterceptor { [weak self] in
-        self?.commit()
-    }
+    private lazy var selectPressCommit = SelectPressCommitInterceptor(
+        claimsSelect: { [weak self] in self?.ownerIsUncovered ?? false },
+        onSelect: { [weak self] in self?.commit() }
+    )
     /// Commits a keyboard Return / Enter if no Select press follows it (see
     /// `commitIfNoSelectFollows`).
     private var returnKeyFallback: Task<Void, Never>?
@@ -94,15 +95,16 @@ final class ChannelNumberEntry: ObservableObject {
 
     func unregister(_ scope: Scope) {
         handlers[scope] = nil
-        let wasActive = activeScope == scope
         recomputeActiveScope()
-        // The owning screen went away mid-entry: drop the digits rather
-        // than letting the timer act on a screen that no longer shows.
-        if wasActive { cancel() }
     }
 
+    /// Digits belong to the screen they were typed on, so a change of owner
+    /// (the player opening over the guide, the owning screen going away)
+    /// drops them.
     private func recomputeActiveScope() {
+        let previous = activeScope
         activeScope = handlers.keys.max()
+        if activeScope != previous { cancel() }
     }
 
     // MARK: Input
@@ -112,7 +114,7 @@ final class ChannelNumberEntry: ObservableObject {
     @discardableResult
     func handle(character c: Character, source: String = "keypress") -> Bool {
         guard c.isASCII, c.isNumber, let scope = activeScope,
-              !isCoveredByPlayer(scope) else { return false }
+              !isGuideCovered(scope) else { return false }
         let now = Date()
         if let last = lastEvent, last.character == c, now.timeIntervalSince(last.at) < 0.15 {
             return true
@@ -129,18 +131,24 @@ final class ChannelNumberEntry: ObservableObject {
         return true
     }
 
-    /// The guide stays mounted under the full-screen player. With a
-    /// multiview or a movie up, the player scope is off, so the guide would
-    /// own the digits while its overlay is hidden. On Apple TV the buffered
-    /// entry would also take the player's next OK. So the guide takes no
-    /// digits while a full-screen player covers it.
-    private func isCoveredByPlayer(_ scope: Scope) -> Bool {
+    /// On Apple TV the keyboard path reaches the guide even while something
+    /// covers it, so the guide refuses digits, and their OK, under a
+    /// full-screen player, a presented screen, or the launch PIN window.
+    private func isGuideCovered(_ scope: Scope) -> Bool {
         #if os(tvOS)
-        let player = NowPlayingManager.shared
-        return scope == .guide && player.isActive && !player.isMinimized
+        return scope == .guide
+            && (PlayerSession.shared.isFullscreenPlayerUp
+                || SelectPressCommitInterceptor.screenIsPresentedOverApp()
+                || ProfileManager.shared.launchLocked)
         #else
         return false
         #endif
+    }
+
+    /// The screen that owns the digits is on screen to receive them.
+    private var ownerIsUncovered: Bool {
+        guard let scope = activeScope else { return false }
+        return !isGuideCovered(scope)
     }
 
     private func scheduleCommit() {
@@ -162,7 +170,7 @@ final class ChannelNumberEntry: ObservableObject {
         guard !digits.isEmpty else { return false }
         let typed = digits
         digits = ""
-        guard let scope = activeScope, let handler = handlers[scope] else { return true }
+        guard ownerIsUncovered, let scope = activeScope, let handler = handlers[scope] else { return true }
         if let match = Self.resolve(typed, in: handler.channels()) {
             debugLog("[ChannelNumber] resolved \(typed) -> \(match.name) (#\(match.number)) scope=\(scope)")
             handler.onResolve(match)
@@ -314,6 +322,7 @@ final class ChannelNumberEntry: ObservableObject {
 /// `PlayerLongPressDetector`.
 @MainActor
 final class SelectPressCommitInterceptor: NSObject {
+    private let claimsSelect: () -> Bool
     private let onSelect: () -> Void
     private weak var attachedWindow: UIWindow?
     private var recognizer: SelectPressDownRecognizer?
@@ -323,7 +332,10 @@ final class SelectPressCommitInterceptor: NSObject {
     /// program menu or does nothing), so removal waits for the press to end.
     private var isArmed = false
 
-    init(onSelect: @escaping () -> Void) {
+    /// `claimsSelect` is asked at each press: false lets the press through
+    /// to whatever covers the owning screen.
+    init(claimsSelect: @escaping () -> Bool, onSelect: @escaping () -> Void) {
+        self.claimsSelect = claimsSelect
         self.onSelect = onSelect
     }
 
@@ -342,6 +354,7 @@ final class SelectPressCommitInterceptor: NSObject {
     private func attach() {
         guard recognizer == nil, let window = Self.keyWindow() else { return }
         let press = SelectPressDownRecognizer(target: self, action: #selector(handleSelect(_:)))
+        press.claimsSelect = claimsSelect
         press.cancelsTouchesInView = true
         // Presses only. Every other recognizer waits on this one, and it
         // never decides on a touch, so a Siri Remote swipe would stall.
@@ -380,18 +393,29 @@ final class SelectPressCommitInterceptor: NSObject {
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)
     }
+
+    /// A sheet, cover or alert is up (or coming up) over the app's root
+    /// screen. One that is already leaving does not count.
+    static func screenIsPresentedOverApp() -> Bool {
+        guard let presented = keyWindow()?.rootViewController?.presentedViewController
+        else { return false }
+        return !presented.isBeingDismissed
+    }
 }
 
 /// Begins the moment Select goes down, ahead of the focused view's own
 /// Select handling. (A zero-duration `UILongPressGestureRecognizer` does not
 /// fire for a quick press, which then plays the focused cell.)
 final class SelectPressDownRecognizer: UIGestureRecognizer {
+    /// Whether to take this Select at all (see `SelectPressCommitInterceptor`).
+    var claimsSelect: () -> Bool = { true }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
         guard state == .possible else { return }
         // Any other button fails at once: the other recognizers are told to
         // wait for this one, so it must never sit undecided on an arrow or
         // Back press.
-        state = Self.containsSelect(presses) ? .began : .failed
+        state = Self.containsSelect(presses) && claimsSelect() ? .began : .failed
     }
 
     // Only the Select ending decides. Another button let go while Select is
@@ -469,7 +493,9 @@ struct ChannelNumberEntryOverlay: View {
 // MARK: - View modifier
 
 /// Attach to a screen that supports number entry. Registers the scope
-/// while `isActive`, intercepts digit / Return / Escape key presses, and
+/// while `isActive` and the screen is enabled (a screen disabled under
+/// Search, a drawer or the full-screen player takes no digits),
+/// intercepts digit / Return / Escape key presses, and
 /// hosts the overlay. On tvOS, Return is left to the Select press that
 /// tvOS sends for it (`SelectPressCommitInterceptor`). Key presses only
 /// reach `.onKeyPress` when focus sits inside the modified view. The tvOS
@@ -481,6 +507,7 @@ struct ChannelNumberEntryModifier: ViewModifier {
     let onResolve: (ChannelDisplayItem) -> Void
 
     @ObservedObject private var entry = ChannelNumberEntry.shared
+    @Environment(\.isEnabled) private var isEnabled
 
     /// The newest closures from the screen. The modifier is rebuilt on every
     /// render with closures that capture that render's values, but the scope
@@ -526,7 +553,7 @@ struct ChannelNumberEntryModifier: ViewModifier {
                 ChannelNumberEntryOverlay(scope: scope)
                     .animation(.easeInOut(duration: 0.15), value: entry.isVisible)
             }
-            .onChange(of: isActive, initial: true) { _, active in
+            .onChange(of: isActive && isEnabled, initial: true) { _, active in
                 if active {
                     entry.register(scope,
                                    channels: { [latest] in latest.channels() },
