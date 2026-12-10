@@ -5175,7 +5175,7 @@ struct ChannelRow: View {
             } catch {
                 debugLog("[CATCHUP] resolve failed for \(item.name) \(entry.title): \(error)")
                 catchupErrorTitle = DispatcharrRateLimitCopy.catchupAlertTitle(error)
-                catchupErrorMessage = error.localizedDescription
+                catchupErrorMessage = PlaybackFailure.catchupAlertMessage(error)
             }
         }
     }

@@ -3,6 +3,25 @@ import SwiftData
 
 // MARK: - DVR tab
 
+/// Every list the DVR tab shows, built once per input change
+/// (jonzey231/AerioTV#127). See `DVRView.refreshDerived()`.
+struct DVRDerived {
+    var visible: [Recording] = []
+    var savedOnDevice: [Recording] = []
+    var recordingNow: [Recording] = []
+    var scheduled: [Recording] = []
+    var completed: [Recording] = []
+    var library: [Recording] = []
+    var kindsPresent: [DVRContentKind] = []
+    var channelNames: [String] = []
+    var filteredLibrary: [Recording] = []
+    var railLetters: Set<String> = []
+    var recent: [Recording] = []
+    var continueWatching: [Recording] = []
+    var heroRecording: Recording?
+    var heroPages: [Recording] = []
+}
+
 /// Media-center DVR tab (2026-09-05): hero for the recording in progress
 /// (or the newest resumable recording), Recording Now / Scheduled /
 /// Recent shelves, then every recording as 16:9 cards behind content-type
@@ -71,11 +90,18 @@ struct DVRView: View {
     @FocusState private var heroFocus: String?
     @FocusState private var catcherFocused: Bool
     @State private var tvTabBarHidden = false
-    @State private var wantsTabBarHidden = false
-    @State private var scrollIsIdle = true
+    /// Read only by the scroll callbacks: kept in the non-observed holder so
+    /// a scroll frame or phase change never re-renders the tab (#127).
+    private var wantsTabBarHidden: Bool {
+        get { scrollNumbers.wantsTabBarHidden }
+        nonmutating set { scrollNumbers.wantsTabBarHidden = newValue }
+    }
+    private var scrollIsIdle: Bool {
+        get { scrollNumbers.scrollIsIdle }
+        nonmutating set { scrollNumbers.scrollIsIdle = newValue }
+    }
     /// Grid card with focus (recording id). Drives the alphabet rail.
     @FocusState private var gridFocus: UUID?
-    @State private var lastGridFocus: UUID?
     @FocusState private var railCatcherFocused: Bool
     @State private var railFocusRequest: String?
     @State private var railFocused = false
@@ -104,6 +130,21 @@ struct DVRView: View {
         /// never by DVRView: flipping it as @State here re-rendered the whole
         /// tab (~25 ms) at every pills crossing (Instruments 2026-09-09).
         let phoneRail = DVRPhoneRailState()
+        /// Every list the tab shows, rebuilt only when an input changes
+        /// (jonzey231/AerioTV#127): recomputing them on each body pass ran
+        /// about 30 passes over every recording per focus move or scroll
+        /// frame, a frozen Apple TV 4K (1st generation) at 183 recordings.
+        var derived = DVRDerived()
+        var derivedKey: Int?
+        /// Last grid card with focus, for the rail's exit Right. Not view
+        /// state: as @State its write on every grid move was a second body.
+        var lastGridFocus: UUID?
+        /// The rail park position measured while the rail is hidden; pushed
+        /// to `railTop` only while the rail shows (#127: written on every
+        /// scroll frame it re-rendered the tab per frame).
+        var pendingRailTop: CGFloat?
+        var wantsTabBarHidden = false
+        var scrollIsIdle = true
     }
     @State private var scrollNumbers = ScrollNumbers()
     private var lastScrollY: CGFloat { scrollNumbers.lastScrollY }
@@ -127,86 +168,119 @@ struct DVRView: View {
 
     /// Recordings for the active playlist. A capture running right now is
     /// exempt so the user can always stop it (see MyRecordingsView).
-    private var visibleRecordings: [Recording] {
-        func isCapturing(_ r: Recording) -> Bool { coordinator.activeSessions[r.id] != nil }
-        guard let active = activeServer else { return allRecordings.filter(isCapturing) }
-        let sid = active.id.uuidString
-        // Dispatcharr 0.30 dvr_access "none": server-side recordings are not
-        // listable for this account, but rows fetched while it still had
-        // access can be sitting in the local store. Show only what this
-        // device recorded itself (plus anything capturing right now, which
-        // the user must always be able to stop). UNKNOWN never filters:
-        // `dispatcharrCanViewDVR` is true for an unprobed account.
-        if !active.dispatcharrCanViewDVR {
-            return allRecordings.filter {
-                isCapturing($0) || ($0.serverID == sid && $0.destination == .local)
-            }
-        }
-        return allRecordings.filter { $0.serverID == sid || isCapturing($0) }
-    }
-
+    private var visibleRecordings: [Recording] { derived.visible }
     /// Recordings kept from a deleted playlist (owner 2026-11-12): shown under
     /// every playlist in "Saved on this device", played from their files only.
-    private var savedOnDevice: [Recording] {
-        allRecordings
-            .filter { $0.serverID == PlaylistLockdown.savedOnDeviceServerID
-                && ($0.status == .completed || $0.status == .stopped || $0.status == .interrupted) }
-            .sorted { $0.effectiveStart > $1.effectiveStart }
+    private var savedOnDevice: [Recording] { derived.savedOnDevice }
+    private var recordingNow: [Recording] { derived.recordingNow }
+    private var scheduled: [Recording] { derived.scheduled }
+    private var completed: [Recording] { derived.completed }
+    /// The library: everything recorded or recording, newest first.
+    private var library: [Recording] { derived.library }
+    private var kindsPresent: [DVRContentKind] { derived.kindsPresent }
+    /// Channels with at least one recording, for the Filter page.
+    private var channelNames: [String] { derived.channelNames }
+    private var filteredLibrary: [Recording] { derived.filteredLibrary }
+    private var recent: [Recording] { derived.recent }
+    /// Recording in progress first, else the newest recording with saved
+    /// progress, else the newest recording.
+    private var heroRecording: Recording? { derived.heroRecording }
+    /// Phone deck: recordings in progress first, then finished ones with a
+    /// saved position short of the end, newest first.
+    private var continueWatching: [Recording] { derived.continueWatching }
+
+    /// The lists as of the last body pass. Body, scroll callbacks and focus
+    /// handlers only read this; `refreshDerived()` (top of `body`) rebuilds
+    /// it when an input changed.
+    private var derived: DVRDerived { scrollNumbers.derived }
+
+    /// Rebuilds the lists when an input changed (jonzey231/AerioTV#127). The
+    /// key covers every field the lists, kinds, sort, and hero read, the
+    /// active playlist, running captures, the pill, channel filter, search,
+    /// sort, resume positions, and a 30 s clock (Recording Now and Scheduled
+    /// split on the air time). Written to the non-observed holder, so a
+    /// rebuild never schedules another body pass.
+    private func refreshDerived() {
+        var h = Hasher()
+        h.combine(allRecordings.count)
+        for r in allRecordings {
+            h.combine(r.id); h.combine(r.serverID); h.combine(r.statusRaw); h.combine(r.destinationRaw)
+            h.combine(r.scheduledStart); h.combine(r.scheduledEnd)
+            h.combine(r.preRollMinutes); h.combine(r.postRollMinutes)
+            h.combine(r.programTitle); h.combine(r.channelName); h.combine(r.subTitle)
+            h.combine(r.programDescription); h.combine(r.epgCategory)
+            h.combine(r.seasonNumber); h.combine(r.episodeNumber)
+            h.combine(r.dispatcharrFileURL); h.combine(r.localFilePath)
+        }
+        let active = activeServer
+        h.combine(active?.id); h.combine(active?.dispatcharrCanViewDVR)
+        h.combine(Set(coordinator.activeSessions.keys))
+        h.combine(selectedKind); h.combine(hiddenChannels); h.combine(searchText); h.combine(sortOrderRaw)
+        h.combine(progressByID)
+        h.combine(Int(Date().timeIntervalSince1970 / 30))
+        let key = h.finalize()
+        guard key != scrollNumbers.derivedKey else { return }
+        scrollNumbers.derivedKey = key
+        scrollNumbers.derived = computeDerived()
     }
 
     private static let terminalStatuses: [RecordingStatus] =
         [.completed, .stopped, .interrupted, .failed, .cancelled]
 
-    private func isAiringNow(_ r: Recording) -> Bool {
-        let now = Date()
-        return r.effectiveStart <= now && now < r.effectiveEnd
-    }
+    /// The lists, same rules as before #127, built in one pass per input change.
+    private func computeDerived() -> DVRDerived {
+        var d = DVRDerived()
+        func isCapturing(_ r: Recording) -> Bool { coordinator.activeSessions[r.id] != nil }
+        if let active = activeServer {
+            let sid = active.id.uuidString
+            // Dispatcharr 0.30 dvr_access "none": server-side recordings are not
+            // listable for this account, but rows fetched while it still had
+            // access can be sitting in the local store. Show only what this
+            // device recorded itself (plus anything capturing right now, which
+            // the user must always be able to stop). UNKNOWN never filters:
+            // `dispatcharrCanViewDVR` is true for an unprobed account.
+            if !active.dispatcharrCanViewDVR {
+                d.visible = allRecordings.filter {
+                    isCapturing($0) || ($0.serverID == sid && $0.destination == .local)
+                }
+            } else {
+                d.visible = allRecordings.filter { $0.serverID == sid || isCapturing($0) }
+            }
+        } else {
+            d.visible = allRecordings.filter(isCapturing)
+        }
+        d.savedOnDevice = allRecordings
+            .filter { $0.serverID == PlaylistLockdown.savedOnDeviceServerID
+                && ($0.status == .completed || $0.status == .stopped || $0.status == .interrupted) }
+            .sorted { $0.effectiveStart > $1.effectiveStart }
 
-    private var recordingNow: [Recording] {
-        visibleRecordings.filter {
+        let now = Date()
+        func isAiringNow(_ r: Recording) -> Bool { r.effectiveStart <= now && now < r.effectiveEnd }
+        d.recordingNow = d.visible.filter {
             !Self.terminalStatuses.contains($0.status) && ($0.status == .recording || isAiringNow($0))
         }
-    }
-
-    private var scheduled: [Recording] {
-        visibleRecordings
+        d.scheduled = d.visible
             .filter { !Self.terminalStatuses.contains($0.status) && $0.status != .recording && !isAiringNow($0) }
             .sorted { $0.effectiveStart < $1.effectiveStart }
-    }
-
-    /// Finished recordings that can be watched, plus an on-device recording
-    /// that captured nothing: listed as Failed with its reason in Program
-    /// Info (owner 2026-11-13, AerioTV for Android parity: otherwise the
-    /// user just thinks it is missing). Failed server rows and cancelled
-    /// rows stay out of the library, as on Android.
-    private var completed: [Recording] {
-        visibleRecordings.filter {
+        // Finished recordings that can be watched, plus an on-device recording
+        // that captured nothing: listed as Failed with its reason in Program
+        // Info (owner 2026-11-13, AerioTV for Android parity: otherwise the
+        // user just thinks it is missing). Failed server rows and cancelled
+        // rows stay out of the library, as on Android.
+        d.completed = d.visible.filter {
             $0.status == .completed || $0.status == .stopped || $0.status == .interrupted
                 || ($0.status == .failed && $0.destination == .local)
         }
-    }
+        d.library = d.recordingNow + d.completed
 
-    /// The library: everything recorded or recording, newest first.
-    private var library: [Recording] { recordingNow + completed }
+        let kinds = d.library.map { ($0, DVRClassifier.kind(for: $0)) }
+        let kindSet = Set(kinds.map(\.1))
+        d.kindsPresent = DVRContentKind.allCases.filter { kindSet.contains($0) }
+        d.channelNames = Array(Set(d.library.map(\.channelName).filter { !$0.isEmpty }))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
 
-    private var kindsPresent: [DVRContentKind] {
-        let kinds = Set(library.map(DVRClassifier.kind(for:)))
-        return DVRContentKind.allCases.filter { kinds.contains($0) }
-    }
-
-    private var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }
-    /// Channels with at least one recording, for the Filter page.
-    private var channelNames: [String] {
-        Array(Set(library.map(\.channelName).filter { !$0.isEmpty })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-    private func clearSearch() {
-        searchText = ""
-        showSearchField = false
-    }
-
-    private var filteredLibrary: [Recording] {
-        var items = library
-        if let k = selectedKind { items = items.filter { DVRClassifier.kind(for: $0) == k } }
+        var items = d.library
+        if let k = selectedKind { items = kinds.filter { $0.1 == k }.map(\.0) }
         if !hiddenChannels.isEmpty { items = items.filter { !hiddenChannels.contains($0.channelName) } }
         let q = searchText.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
@@ -222,11 +296,31 @@ struct DVRView: View {
         case .title:   items.sort { $0.programTitle.localizedCaseInsensitiveCompare($1.programTitle) == .orderedAscending }
         case .channel: items.sort { ($0.channelName, $0.scheduledStart) < ($1.channelName, $1.scheduledStart) }
         }
-        return items
+        d.filteredLibrary = items
+        d.railLetters = Set(items.map { AlphabetRail.bucket(for: $0.programTitle) })
+
+        let doneNewest = d.completed.sorted { $0.scheduledStart > $1.scheduledStart }
+        d.recent = Array(doneNewest.prefix(20))
+        func partial(_ r: Recording) -> Bool { progressFraction(r) > 0 && progressFraction(r) < 0.97 }
+        d.continueWatching = d.recordingNow.sorted { $0.scheduledStart > $1.scheduledStart }
+            + doneNewest.filter(partial)
+        let acts = actions
+        if let live = d.recordingNow.first(where: { acts.canPlay($0) }) ?? d.recordingNow.first {
+            d.heroRecording = live
+        } else {
+            d.heroRecording = doneNewest.first(where: partial) ?? doneNewest.first
+        }
+        // Hero pages (tvOS): every started-but-unfinished recording (a
+        // recording in progress first), the same set the phone deck shows;
+        // otherwise the single hero pick.
+        d.heroPages = d.continueWatching.count > 1 ? d.continueWatching : (d.heroRecording.map { [$0] } ?? [])
+        return d
     }
 
-    private var recent: [Recording] {
-        Array(completed.sorted { $0.scheduledStart > $1.scheduledStart }.prefix(20))
+    private var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }
+    private func clearSearch() {
+        searchText = ""
+        showSearchField = false
     }
 
     /// Resume fractions by recording id, refreshed on appear, when the set of
@@ -252,25 +346,6 @@ struct DVRView: View {
             out[rec.id] = min(1, Double(ms) / total)
         }
         if out != progressByID { progressByID = out }
-    }
-
-    /// Recording in progress first, else the newest recording with saved
-    /// progress, else the newest recording.
-    /// Phone deck: recordings in progress first, then finished ones with a
-    /// saved position short of the end, newest first.
-    private var continueWatching: [Recording] {
-        let live = recordingNow.sorted { $0.scheduledStart > $1.scheduledStart }
-        let partial = completed
-            .filter { progressFraction($0) > 0 && progressFraction($0) < 0.97 }
-            .sorted { $0.scheduledStart > $1.scheduledStart }
-        return live + partial
-    }
-
-    private var heroRecording: Recording? {
-        if let live = recordingNow.first(where: { actions.canPlay($0) }) ?? recordingNow.first { return live }
-        let done = completed.sorted { $0.scheduledStart > $1.scheduledStart }
-        if let partial = done.first(where: { progressFraction($0) > 0 && progressFraction($0) < 0.97 }) { return partial }
-        return done.first
     }
 
     /// Title for the section header above the hero, matching the phone
@@ -300,11 +375,7 @@ struct DVRView: View {
     /// progress first), the same set the phone deck shows; otherwise the
     /// single hero pick. Logan (2026-09-05): DVR on tvOS matches Movies
     /// and TV Shows, whose hero pages through Continue Watching.
-    private var heroPages: [Recording] {
-        let cw = continueWatching
-        if cw.count > 1 { return cw }
-        return heroRecording.map { [$0] } ?? []
-    }
+    private var heroPages: [Recording] { derived.heroPages }
     /// Page the pager is aligned on; nil = first.
     @State private var heroPageID: String?
     /// Left from the aligned page's first button: the previous page sits
@@ -394,6 +465,7 @@ struct DVRView: View {
 
     var body: some View {
         let _ = TabProbe.body("DVRView")
+        let _ = refreshDerived()
         NavigationStack {
             ZStack {
                 Color.appBackground.ignoresSafeArea()
@@ -524,6 +596,9 @@ struct DVRView: View {
 
     private func reconcile() async {
         guard let active = activeServer, active.type == .dispatcharrAPI else { return }
+        #if DEBUG
+        if DVRFixture.isFixture(active.id.uuidString) { return }
+        #endif
         let api = DispatcharrAPI(baseURL: active.effectiveBaseURL,
                                  auth: .apiKey(active.effectiveApiKey),
                                  userAgent: active.effectiveUserAgent,
@@ -649,7 +724,7 @@ struct DVRView: View {
                             },
                             onExitRight: {
                                 let items = filteredLibrary
-                                if let last = lastGridFocus, items.contains(where: { $0.id == last }) {
+                                if let last = scrollNumbers.lastGridFocus, items.contains(where: { $0.id == last }) {
                                     gridFocus = last
                                 } else if let first = items.first?.id {
                                     gridFocus = first
@@ -691,7 +766,10 @@ struct DVRView: View {
                 #if os(tvOS)
                 let centered = max(8, (outer.size.height + outer.safeAreaInsets.top - AlphabetRail.totalHeight) / 2 + 80)
                 let top = max(centered, gridTopY + 24)
-                if railTop != top { railTop = top }
+                // Only the visible rail tracks the scroll; a hidden rail's
+                // position waits in the holder until it shows (#127).
+                scrollNumbers.pendingRailTop = top
+                if railVisible, railTop != top { railTop = top }
                 #else
                 // Same rules as Movies: the flip runs in no animation
                 // transaction (the rail animates itself), and the park
@@ -709,7 +787,7 @@ struct DVRView: View {
             }
             #if os(tvOS)
             .onChange(of: gridFocus) { _, id in
-                if let id { lastGridFocus = id }
+                if let id { scrollNumbers.lastGridFocus = id }
                 updateRailVisibility()
             }
             #endif
@@ -723,9 +801,7 @@ struct DVRView: View {
         }
     }
 
-    private var railLetters: Set<String> {
-        Set(filteredLibrary.map { AlphabetRail.bucket(for: $0.programTitle) })
-    }
+    private var railLetters: Set<String> { derived.railLetters }
 
     private func jumpToLetter(_ letter: String) {
         let items = filteredLibrary
@@ -755,7 +831,10 @@ struct DVRView: View {
         let want = gridFocus != nil || railFocused
         railHideTask?.cancel()
         if want {
-            if !railVisible { withAnimation(.easeOut(duration: 0.3)) { railVisible = true } }
+            if !railVisible {
+                if let top = scrollNumbers.pendingRailTop, railTop != top { railTop = top }
+                withAnimation(.easeOut(duration: 0.3)) { railVisible = true }
+            }
         } else if railVisible {
             railHideTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(200))
@@ -1042,7 +1121,9 @@ struct DVRView: View {
                 .foregroundColor(.textPrimary)
                 .padding(.horizontal, sectionInset)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: gridSpacing) {
+                // Lazy (#127): the Scheduled row alone can hold 100+ cards,
+                // and a plain HStack built every one on each body pass.
+                LazyHStack(alignment: .top, spacing: gridSpacing) {
                     ForEach(items, id: \.id) { rec in
                         card(rec)
                             .frame(width: shelfCardWidth)
@@ -2254,10 +2335,22 @@ enum DVRFormat {
         if cal.isDateInToday(date) { return "Today" }
         if cal.isDateInTomorrow(date) { return "Tomorrow" }
         if cal.isDateInYesterday(date) { return "Yesterday" }
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate(cal.isDate(date, equalTo: Date(), toGranularity: .year) ? "MMM d" : "MMM d yyyy")
+        let f = cal.isDate(date, equalTo: Date(), toGranularity: .year) ? dayFormatter : dayYearFormatter
         return f.string(from: date)
     }
+
+    // Built once (#127): `day` used to allocate a DateFormatter per card on
+    // every body pass. Main-thread use only, like every caller of `day`.
+    nonisolated(unsafe) private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMM d")
+        return f
+    }()
+    nonisolated(unsafe) private static let dayYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMM d yyyy")
+        return f
+    }()
 
     static func dateRange(_ start: Date, _ end: Date) -> String {
         "\(day(start)) \(time(start)) to \(time(end))"
@@ -2403,3 +2496,129 @@ private struct DVRSegmentPillButtonStyle: ButtonStyle {
     }
 }
 #endif
+
+// MARK: - DEBUG fixture
+
+#if DEBUG
+/// DEBUG-only DVR load fixture (jonzey231/AerioTV#127): launch with
+/// `-AerioDVRFixture 200` to show the DVR tab with that many generated
+/// recordings and no server at all, so the tab's focus and scroll cost can
+/// be measured on a simulator. Everything lives in an in-memory SwiftData
+/// container handed to DVRView only: nothing is written to the app's store,
+/// nothing touches the network (the art resolver and the reconcile skip the
+/// fixture server), and the next launch without the argument shows the
+/// user's own data untouched. Compiled out of Release.
+@MainActor
+enum DVRFixture {
+    static let serverID = UUID(uuidString: "00000000-0000-4000-8000-0000000DF127")!
+
+    /// Recording count from the launch argument (argument domain only, never
+    /// persisted); nil when the fixture is off.
+    static let count: Int? = {
+        let n = UserDefaults.standard.integer(forKey: "AerioDVRFixture")
+        return n > 0 ? min(n, 2000) : nil
+    }()
+
+    static var isActive: Bool { count != nil }
+
+    static func isFixture(_ serverID: String) -> Bool { serverID == Self.serverID.uuidString }
+
+    static let container: ModelContainer? = {
+        guard let count else { return nil }
+        let schema = Schema([ServerConnection.self, ChannelGroup.self, Channel.self, EPGProgram.self,
+                             M3UPlaylist.self, EPGSource.self, WatchProgress.self, WatchlistEntry.self,
+                             Recording.self])
+        guard let container = try? ModelContainer(
+            for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true)) else { return nil }
+        let ctx = container.mainContext
+        let server = ServerConnection(name: "DVR Fixture", type: .dispatcharrAPI, baseURL: "")
+        server.id = serverID
+        ctx.insert(server)
+        for rec in makeRecordings(count) { ctx.insert(rec) }
+        try? ctx.save()
+        debugLog("[DVR-FIXTURE] in-memory store with \(count) recording(s)")
+        return container
+    }()
+
+    private static let titleA = ["Copper", "Silent", "Northern", "Hollow", "Bright", "Velvet", "Iron", "Paper",
+                                 "Amber", "Quiet", "Crimson", "Hidden", "Open", "Little", "Golden", "Distant",
+                                 "Winter", "Glass", "Second", "Wild"]
+    private static let titleB = ["Lantern", "Harbor", "Orchard", "Garden", "Kitchen", "Valley", "Workshop",
+                                 "Frontier", "Archive", "Station", "Signal", "Lighthouse", "Meadow", "Circuit",
+                                 "Atlas", "Bridge", "Canyon", "Journey"]
+    private static let channels = ["Riverbend One", "Meridian Plus", "Northwind 4", "Lakeside East",
+                                   "Cedar Valley 7", "Harborview HD", "Pinecrest 12", "Summit Two",
+                                   "Bluewater 9", "Oakridge Classic"]
+    private static let categories = ["Drama", "Comedy", "Documentary", "Movie", "Kids", "Reality", "Mystery",
+                                     "Cooking", "Travel", "Animation"]
+    private static let subtitles = ["The Long Road", "First Light", "A New Plan", "Lost and Found",
+                                    "Homecoming", "The Last Page", "Small Hours", "Turning Point"]
+
+    private static func makeRecordings(_ count: Int) -> [Recording] {
+        let now = Date()
+        let hour: TimeInterval = 3600
+        var out: [Recording] = []
+        for i in 0..<count {
+            let title = "The \(titleA[i % titleA.count]) \(titleB[(i * 7 / 3) % titleB.count])"
+            let channel = channels[(i * 3) % channels.count]
+            let category = categories[(i * 5) % categories.count]
+            let isMovie = category == "Movie"
+            let length: TimeInterval = isMovie ? 2 * hour : (i % 3 == 0 ? hour : hour / 2)
+            // Roughly 35% completed, 60% scheduled, a few recording now, a
+            // few interrupted or failed.
+            let bucket = i % 20
+            let status: RecordingStatus
+            let start: Date
+            switch bucket {
+            case 0: status = .recording; start = now.addingTimeInterval(-length / 3)
+            case 1: status = i % 40 == 1 ? .interrupted : .failed
+                start = now.addingTimeInterval(-Double(i + 3) * 5 * hour)
+            case 2...8: status = .completed; start = now.addingTimeInterval(-Double(i + 2) * 3 * hour)
+            default: status = .scheduled; start = now.addingTimeInterval(Double(i + 1) * 2 * hour)
+            }
+            let rec = Recording(
+                channelID: "fixture-\(i % channels.count)",
+                channelName: channel,
+                programTitle: title,
+                programDescription: "An invented \(category.lowercased()) program generated for the DVR fixture, item \(i). "
+                    + "It has a description long enough to wrap onto a few lines in Program Info.",
+                scheduledStart: start,
+                scheduledEnd: start.addingTimeInterval(length),
+                destination: .dispatcharrServer,
+                status: status,
+                remoteRecordingID: 900_000 + i,
+                dispatcharrFileURL: "/api/channels/recordings/\(900_000 + i)/file/",
+                fileSizeBytes: status == .completed ? Int64(1_000_000_000 + i) : 0,
+                serverID: serverID.uuidString,
+                failureReason: status == .failed ? "No data was written" : nil)
+            rec.epgCategory = category
+            if !isMovie {
+                rec.seasonNumber = 1 + i % 6
+                rec.episodeNumber = 1 + i % 22
+                rec.subTitle = subtitles[i % subtitles.count]
+            }
+            // Distinct creation order so the @Query sort is stable.
+            rec.createdAt = now.addingTimeInterval(-Double(i))
+            out.append(rec)
+        }
+        return out
+    }
+}
+#endif
+
+extension View {
+    /// DEBUG builds launched with `-AerioDVRFixture N` hand DVRView the
+    /// fixture's in-memory store; every other build is unchanged.
+    @ViewBuilder
+    func dvrFixtureContainer() -> some View {
+        #if DEBUG
+        if let container = DVRFixture.container {
+            self.modelContainer(container)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}

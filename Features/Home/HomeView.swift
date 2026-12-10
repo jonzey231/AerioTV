@@ -7610,6 +7610,9 @@ struct MainTabView: View {
     /// hasRecordings)` redirect below). Android already ORs its live recorder
     /// state in the same way (`LocalRecordingService.activeRecording`).
     private var hasRecordings: Bool {
+        #if DEBUG
+        if DVRFixture.isActive { return true }
+        #endif
         if recordingCoordinator.isRecording { return true }
         // Recordings kept from a deleted playlist show under every playlist
         // ("Saved on this device", owner 2026-11-12).
@@ -8070,6 +8073,7 @@ struct MainTabView: View {
                 // Media-center DVR tab on every platform (iPhone 2026-09-05);
                 // the old My Recordings list is gone (removed 2026-11-13, unused since 2026-09-19).
                 DVRView(isPlaying: $isPlaying, isSelected: selectedTab == .dvr)
+                    .dvrFixtureContainer()
                     .aerioPadHidesSystemTabBar()
                     .tabItem { Label(AppTab.dvr.title, systemImage: AppTab.dvr.icon) }
                     .tag(AppTab.dvr)
