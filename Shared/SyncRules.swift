@@ -268,6 +268,23 @@ enum PrefKeyMerge {
         for lane in lanes { for (k, v) in s.lane(lane) { out["\(lane):\(k)"] = v } }
         return out
     }
+
+    /// The baseline to record after a merge: the merged values, except a value this
+    /// build cannot read (`unreadable`, for example a theme a newer app added). That
+    /// value is never applied here, so the baseline keeps THIS device's own value for
+    /// the key. Recording the remote one would make the local value read as "changed
+    /// here, now" on the next push and overwrite the newer device's choice.
+    static func baseline(merged: State, local: State, unreadable: (_ key: String, _ value: String) -> Bool) -> [String: String] {
+        var out = flat(merged)
+        let mine = flat(local)
+        for lane in lanes {
+            for (k, v) in merged.lane(lane) where unreadable(k, v) {
+                let id = "\(lane):\(k)"
+                if let own = mine[id] { out[id] = own } else { out.removeValue(forKey: id) }
+            }
+        }
+        return out
+    }
 }
 
 /// The keyed lists SyncManager keeps in iCloud's older keys (watch progress,

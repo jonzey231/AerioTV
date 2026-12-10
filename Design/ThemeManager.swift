@@ -13,6 +13,7 @@ enum AppTheme: String, CaseIterable, Codable {
     case lavender    = "lavender"      // Purple/violet
     case monochrome  = "monochrome"    // Pure greyscale
     case light       = "light"         // Neutral low-chroma palette that reads on white
+    case primetime   = "primetime"     // Charcoal + azure: the Broadcast guide style's default
     case custom      = "custom"        // Derived from one user color (CustomThemePalette)
 
     var displayName: String {
@@ -24,6 +25,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return "Lavender"
         case .monochrome:  return "Monochrome"
         case .light:       return "Slate"
+        case .primetime:   return "Primetime"
         case .custom:      return "Custom"
         }
     }
@@ -39,6 +41,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "A78BFA")
         case .monochrome:  return Color(hex: "E2E8F0")
         case .light:       return Color(hex: "3E9EAC")   // teal-grey, legible on the neutral dark ground
+        case .primetime:   return Color(hex: "5BA8F0")
         }
     }
 
@@ -52,6 +55,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "8B5CF6")
         case .monochrome:  return Color(hex: "94A3B8")
         case .light:       return Color(hex: "2B7A86")
+        case .primetime:   return Color(hex: "3B86D6")
         }
     }
 
@@ -66,6 +70,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "0C0A12")
         case .monochrome:  return Color(hex: "0A0A0A")
         case .light:       return Color(hex: "0E1518")   // neutral slate-black
+        case .primetime:   return Color(hex: "0E1116")
         }
     }
 
@@ -79,6 +84,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "130F1E")
         case .monochrome:  return Color(hex: "111111")
         case .light:       return Color(hex: "17211F")
+        case .primetime:   return Color(hex: "171C24")
         }
     }
 
@@ -95,13 +101,14 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "F7F5FC")
         case .monochrome:  return Color(hex: "F5F5F5")
         case .light:       return Color(hex: "F6F8FA")
+        case .primetime:   return Color(hex: "F4F6F8")
         }
     }
 
     var lightCardBackground: Color {
         switch self {
         case .aerio, .midnight, .sunset, .forest,
-             .lavender, .monochrome, .light, .custom:
+             .lavender, .monochrome, .light, .primetime, .custom:
             return Color(hex: "FFFFFF")
         }
     }
@@ -122,6 +129,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "7C3AED")
         case .monochrome:  return Color(hex: "475569")   // slate (pale grey is invisible on white)
         case .light:       return Color(hex: "2B7A86")   // neutral teal-grey, reads on white
+        case .primetime:   return Color(hex: "1D68C4")
         }
     }
 
@@ -135,6 +143,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "6D28D9")
         case .monochrome:  return Color(hex: "334155")
         case .light:       return Color(hex: "1F5A64")
+        case .primetime:   return Color(hex: "17509A")
         }
     }
 }
