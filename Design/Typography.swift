@@ -568,6 +568,13 @@ enum LogoCorners {
     /// Program cells default OFF (flat strip).
     static let guideCellsDefault = false
 
+    /// Settings > Live TV > Guide Style. Device-local, not synced.
+    static let guideStyleKey = "guide.style"
+    /// Settings > Live TV > Guide Colors ("auto" | "theme" | "studio"). Device-local.
+    static let guideColorsKey = "guide.colors"
+    static let guideColorsDefault = GuideColors.auto.rawValue
+    static let guideStyleDefault = GuideStyle.classic.rawValue
+
     /// Radius the guide surfaces use when the Guide toggle is on: small,
     /// because neither the channel column nor the preview banner has a card
     /// behind the art to be concentric with. Still subject to the shared
@@ -1106,5 +1113,100 @@ final class KeyedDefaultsHub {
 
     private func refreshAll() {
         for case let box as KeyedDefaultsRefreshing in boxes.allObjects { box.refresh() }
+    }
+}
+
+
+/// Settings > Live TV > Guide Style: the look of the guide grid. `classic`
+/// is the original flat grid (default, unchanged); `broadcast` is the
+/// clean TV-listings look: flat, rounded, thinly gapped cells with no gloss or
+/// outlines. Unknown stored values fall back to `classic`.
+enum GuideStyle: String, CaseIterable {
+    case classic
+    case broadcast
+
+    init(stored: String) { self = GuideStyle(rawValue: stored) ?? .classic }
+
+    /// Corner radius of a program cell in this style, before the
+    /// `LogoCorners.maxRadiusFraction` cap. Classic defers to the Rounded
+    /// Program Cells toggle, so it returns nil.
+    #if os(tvOS)
+    var cellRadius: CGFloat? { self == .broadcast ? 16 : nil }
+    #else
+    var cellRadius: CGFloat? { self == .broadcast ? 10 : nil }
+    #endif
+    /// Gap kept around each cell, in points.
+    var cellGap: CGFloat { self == .broadcast ? 2 : 0 }
+
+    /// Picking Broadcast moves the app to the Primetime theme, its default, but
+    /// only from the untouched AerioTV default: a theme the user chose stays.
+    @MainActor
+    static func adoptDefaultTheme(for stored: String) {
+        guard GuideStyle(stored: stored) == .broadcast,
+              ThemeManager.shared.selectedTheme == .aerio else { return }
+        ThemeManager.shared.selectedTheme = .primetime
+    }
+}
+
+
+/// Settings > Live TV > Guide Colors. `auto` uses the Studio palette with the
+/// Broadcast guide style and the app theme with Classic; `theme` and `studio`
+/// force one. Unknown stored values fall back to `auto`.
+enum GuideColors: String, CaseIterable {
+    case auto
+    case theme
+    case studio
+
+    init(stored: String) { self = GuideColors(rawValue: stored) ?? .auto }
+}
+
+/// The Studio guide palette: four lifted layers derived from the app theme's
+/// own background and accent, so it follows every preset (and Custom) instead
+/// of clashing with it. rail < cell < airing cell < focus cell, with
+/// near-white focus and dark ink on it. Dark appearance only.
+struct GuideStudioPalette {
+    let rail: UIColor
+    let cell: UIColor
+    let airing: UIColor
+    let focus: UIColor
+    let ink: UIColor
+    let inkSecondary: UIColor
+
+    /// Whether Studio applies for these stored choices and appearance.
+    static func active(colors: String, style: String, isDark: Bool) -> Bool {
+        guard isDark else { return false }
+        switch GuideColors(stored: colors) {
+        case .studio: return true
+        case .theme: return false
+        case .auto: return GuideStyle(stored: style) == .broadcast
+        }
+    }
+
+    /// Blend `a` toward `b` by `t` per RGB channel, opaque.
+    static func mix(_ a: UIColor, _ b: UIColor, _ t: CGFloat) -> UIColor {
+        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
+        b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        return UIColor(red: ar + (br - ar) * t, green: ag + (bg - ag) * t,
+                       blue: ab + (bb - ab) * t, alpha: 1)
+    }
+
+    static func make(background: UIColor, accent: UIColor) -> GuideStudioPalette {
+        let cell = mix(background, .white, 0.11)
+        return GuideStudioPalette(
+            rail: mix(background, .white, 0.06),
+            cell: cell,
+            airing: mix(cell, accent, 0.26),
+            focus: UIColor(red: 0xF1 / 255, green: 0xF5 / 255, blue: 0xF9 / 255, alpha: 1),
+            ink: UIColor(red: 0x0B / 255, green: 0x0F / 255, blue: 0x14 / 255, alpha: 1),
+            inkSecondary: UIColor(red: 0x3B / 255, green: 0x4A / 255, blue: 0x5A / 255, alpha: 1))
+    }
+
+    /// The palette for the current theme, or nil when the app theme applies.
+    @MainActor
+    static func resolved(colors: String, style: String, isDark: Bool) -> GuideStudioPalette? {
+        guard active(colors: colors, style: style, isDark: isDark) else { return nil }
+        return make(background: UIColor(Color.appBackground), accent: UIColor(Color.accentPrimary))
     }
 }
