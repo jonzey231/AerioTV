@@ -114,7 +114,7 @@ final class ChannelNumberEntry: ObservableObject {
     @discardableResult
     func handle(character c: Character, source: String = "keypress") -> Bool {
         guard c.isASCII, c.isNumber, let scope = activeScope,
-              !isGuideCovered(scope) else { return false }
+              !isOwnerCovered(scope) else { return false }
         let now = Date()
         if let last = lastEvent, last.character == c, now.timeIntervalSince(last.at) < 0.15 {
             return true
@@ -131,15 +131,18 @@ final class ChannelNumberEntry: ObservableObject {
         return true
     }
 
-    /// On Apple TV the keyboard path reaches the guide even while something
-    /// covers it, so the guide refuses digits, and their OK, under a
-    /// full-screen player, a presented screen, or the launch PIN window.
-    private func isGuideCovered(_ scope: Scope) -> Bool {
+    /// On Apple TV the keyboard path reaches the owning screen even while
+    /// something covers it, so the owner refuses digits, and their OK, under
+    /// a presented screen (a sheet such as Record or Add to Multiview, where
+    /// the digits belong to whatever is typed there) or the launch PIN
+    /// window. The guide is also covered by a full-screen player. The live
+    /// player is mounted inline, never inside a presented screen, so this
+    /// does not refuse it during normal full-screen playback.
+    private func isOwnerCovered(_ scope: Scope) -> Bool {
         #if os(tvOS)
-        return scope == .guide
-            && (PlayerSession.shared.isFullscreenPlayerUp
-                || SelectPressCommitInterceptor.screenIsPresentedOverApp()
-                || ProfileManager.shared.launchLocked)
+        if SelectPressCommitInterceptor.screenIsPresentedOverApp()
+            || ProfileManager.shared.launchLocked { return true }
+        return scope == .guide && PlayerSession.shared.isFullscreenPlayerUp
         #else
         return false
         #endif
@@ -148,7 +151,7 @@ final class ChannelNumberEntry: ObservableObject {
     /// The screen that owns the digits is on screen to receive them.
     private var ownerIsUncovered: Bool {
         guard let scope = activeScope else { return false }
-        return !isGuideCovered(scope)
+        return !isOwnerCovered(scope)
     }
 
     private func scheduleCommit() {
@@ -170,7 +173,8 @@ final class ChannelNumberEntry: ObservableObject {
         guard !digits.isEmpty else { return false }
         let typed = digits
         digits = ""
-        guard ownerIsUncovered, let scope = activeScope, let handler = handlers[scope] else { return true }
+        guard let scope = activeScope, !isOwnerCovered(scope),
+              let handler = handlers[scope] else { return true }
         if let match = Self.resolve(typed, in: handler.channels()) {
             debugLog("[ChannelNumber] resolved \(typed) -> \(match.name) (#\(match.number)) scope=\(scope)")
             handler.onResolve(match)
