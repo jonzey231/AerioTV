@@ -359,13 +359,31 @@ struct MultiviewContainerView: View {
                 HalfFoldPlayerState.shared.update(g)
             }
             #endif
+            // The Options panel (any page, Switch Stream included) owns the
+            // remote while it is open: its rows take Select, and digits
+            // typed there are not a channel (on Android the Options menu and
+            // the Switch Stream sheet take the keys from the player).
             .channelNumberEntry(
                 scope: .player,
                 isActive: store.tiles.count == 1
                     && !nowPlaying.isMinimized
-                    && (store.tiles.first?.kind ?? .live) == .live,
+                    && (store.tiles.first?.kind ?? .live) == .live
+                    && !showTVOptions,
                 channels: { ChannelStore.shared.channels },
-                onResolve: { item in nowPlaying.tuneDirect(item) }
+                onResolve: { item in
+                    #if os(tvOS)
+                    // A number entered over the Channels or Recently Watched
+                    // overlay closes it, as a pick from its rows does
+                    // (Android PlayerScreen closes both on a matched number).
+                    if playerOverlayOpen {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showChannelsOverlay = false
+                            showRecentsOverlay = false
+                        }
+                    }
+                    #endif
+                    nowPlaying.tuneDirect(item)
+                }
             )
     }
 
@@ -2097,7 +2115,7 @@ struct MultiviewContainerView: View {
             return
         }
         // GH #71: Menu while digits are buffered only clears the entry.
-        if ChannelNumberEntry.shared.cancel() { return }
+        if ChannelNumberEntry.shared.cancelPendingDigits() { return }
         DebugLogger.shared.log(
             "[MV-Cmd] tvOS Menu source=\(source) | showTVOptions=\(showTVOptions) showStreamInfo=\(showStreamInfo) isMinimized=\(nowPlaying.isMinimized) chromeVisible=\(chromeState.isVisible) tiles=\(store.tiles.count) fullscreenTile=\(store.fullscreenTileID ?? "nil") relocating=\(store.relocatingTileID ?? "nil")",
             category: "Playback", level: .info

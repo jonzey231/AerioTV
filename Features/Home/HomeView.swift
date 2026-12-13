@@ -9585,6 +9585,13 @@ struct MainTabView: View {
             return
         }
         #if os(tvOS)
+        // GH #71: Back while channel-number digits are pending only clears
+        // them, and the press is used up: the guide stays where it is
+        // instead of jumping to the top (Android's ChannelNumberEntryState
+        // swallows that Back in the guide and the player alike). A
+        // fullscreen player's own Back handler does the same when the
+        // press reaches it first.
+        if ChannelNumberEntry.shared.cancelPendingDigits() { return }
         // The group drawer is the topmost surface while open: Back closes
         // it (reverting a previewed group), never the mini or a tab hop.
         if TVGuideSidebarState.shared.isOpen {
