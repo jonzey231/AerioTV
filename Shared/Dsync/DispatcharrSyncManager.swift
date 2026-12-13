@@ -58,6 +58,10 @@ final class DsyncSession {
     /// Keys whose last build pushed with untranslated rows (stay dirty).
     var partial = Set<DsyncKey>()
     var progressDiag = Set<Int>()
+    /// Local-ahead sets marked dirty and not yet sent (markLocalAhead), by key: their signature.
+    var aheadPending: [DsyncKey: String] = [:]
+    /// Local-ahead sets sent this session: the same set ahead again is not pushed again.
+    var aheadSent: [DsyncKey: String] = [:]
     var readyAtPush: [DsyncKey: Bool] = [:]
     /// No key is written before this session's first complete pull.
     var firstPullDone = false
@@ -505,7 +509,7 @@ final class DispatcharrSyncManager: ObservableObject {
         }
     }
 
-    private static let swiftDataKeys: Set<DsyncKey> = [.progress, .watchlist]
+    private static let swiftDataKeys: Set<DsyncKey> = [.progress, .watchlist, .recProgress]
 
     private func scan(swiftData: Bool) {
         // A switch swaps every local store (ProfileDataStore): that is not a local edit
@@ -1467,7 +1471,64 @@ final class DispatcharrSyncManager: ObservableObject {
             if key == .progress { await retryHeldProgress(s, env) }
             if await healIfLocalDiffers(s, key, env) == .notReady { return }
         }
+        // After an apply or a not-newer pull (Android runs it at the same point).
+        if (action == .apply || action == .notNewer) && (key == .recProgress || key == .progress) { markLocalAhead(s, key, env) }
         s.read.insert(key)
+    }
+
+    /// progress and recProgress rows this device holds that the pulled server
+    /// copy lacks or holds older (DsyncMerge.localAhead) mark the key dirty,
+    /// so the post-pull flush sends them. The dirty flag alone only follows
+    /// local edits, so a resume point written before this device first read a
+    /// non-empty server copy (installed over a build without the category
+    /// after another device created it) stayed local until the next playback
+    /// (Z Fold 5 field run 2026-12-13: "not newer", no recProgress out).
+    /// progress rows count only when they carry a Dispatcharr integer id;
+    /// untranslated rows stay local as in the build, so they never count.
+    /// dirtyAt is left alone: nothing changed locally, so pulls are not
+    /// outvoted by this flag (as in markSent). A set sent once this session
+    /// that comes back still ahead is not pushed again (no loop).
+    private func markLocalAhead(_ s: DsyncSession, _ key: DsyncKey, _ env: DsyncEnvelope) {
+        guard !isDirty(s, key) else { return }
+        let now = Self.nowS()
+        let ids: [String]
+        let stamps: [Int64]
+        let server: Int
+        switch key {
+        case .recProgress:
+            guard let remote = DsyncPayloads.decodeRecProgress(env.data) else { return }
+            let ahead = DsyncMerge.recProgressLocalAhead(DsyncLocal.recProgressLocal(s.playlistId), remote, now: now)
+            ids = ahead.map(DsyncMerge.recProgressAheadId)
+            stamps = ahead.map(\.updatedAt)
+            server = remote.count
+        case .progress:
+            guard let remote = DsyncPayloads.decodeProgress(env.data), let local = progressAheadLocal(s) else { return }
+            let ahead = DsyncMerge.progressLocalAhead(local, remote, now: now)
+            ids = ahead.map(DsyncMerge.progressAheadId)
+            stamps = ahead.map(\.updatedAt)
+            server = remote.count
+        default:
+            return
+        }
+        guard !ids.isEmpty else { return }
+        let sig = DsyncMerge.aheadSignature(ids, stamps)
+        if s.aheadSent[key] == sig {
+            debugLog("[DSYNC] \(key.suffix) local ahead rows=\(ids.count) server=\(server): sent once this session, not pushing again")
+            return
+        }
+        s.aheadPending[key] = sig
+        state.set(k("dirty", s, key), true)
+        debugLog("[DSYNC] \(key.suffix) local ahead rows=\(ids.count) server=\(server): pushing")
+    }
+
+    /// The rows the progress build would send: translated local rows plus
+    /// held rows (base user), the build's scope and filter. Nil without a server.
+    private func progressAheadLocal(_ s: DsyncSession) -> [ProgressRow]? {
+        guard DsyncLocal.server(s.playlistId) != nil else { return nil }
+        let local = DsyncLocal.progressRows(s.playlistId).compactMap(DsyncLocal.progressRow)
+        let have = Set(local.map { "\($0.type)|\($0.vodId)" })
+        let heldRows = isBase(s) ? held.progress(s.playlistId).filter { !have.contains("\($0.type)|\($0.vodId)") } : []
+        return local + heldRows
     }
 
     private static let HEAL_KEYS: Set<DsyncKey> = [.favorites, .recents, .collections, .hiddenGroups, .groupOrder]
@@ -1812,6 +1873,8 @@ final class DispatcharrSyncManager: ObservableObject {
 
     /// After a successful send: clean, unless untranslated rows stayed local.
     private func markSent(_ s: DsyncSession, _ key: DsyncKey) {
+        // A local-ahead set went up with this send: remembered so it is not pushed again this session.
+        if let sig = s.aheadPending.removeValue(forKey: key) { s.aheadSent[key] = sig }
         if s.partial.contains(key) { state.set(k("dirty", s, key), true) } else { setDirty(s, key, false) }
         if s.convergeAfterWrite.remove(key) != nil && s.convergeAfterWrite.isEmpty { maybeConverge(s) }
     }
@@ -1893,6 +1956,13 @@ final class DispatcharrSyncManager: ObservableObject {
             let have = Set(local.map { "\($0.type)|\($0.vodId)" })
             let heldRows = isBase(s) ? held.progress(pid).filter { !have.contains("\($0.type)|\($0.vodId)") } : []
             return DsyncPayloads.encodeProgress(base, DsyncMerge.progress(local + heldRows, remote), now: now)
+        case .recProgress:
+            // Rows are keyed by the Dispatcharr recording id itself: no id cache, nothing held.
+            let local = DsyncLocal.recProgressLocal(pid)
+            let remote = base.flatMap { DsyncPayloads.decodeRecProgress($0) } ?? []
+            let out = DsyncPayloads.encodeRecProgress(base, DsyncMerge.recProgress(local, remote), now: now)
+            debugLog("[DSYNC] recProgress out local=\(local.count) server=\(remote.count) out=\(DsyncCoexistence.rowCount(key, out))")
+            return out
         case .reminders:
             let m = DsyncLocal.channelMap(pid)
             let all = DsyncLocal.reminders()
@@ -2089,6 +2159,10 @@ final class DispatcharrSyncManager: ObservableObject {
             var written = 0
             let unresolved = await DsyncLocal.applyProgress(server, rows, written: &written)
             await holdProgress(s, server, unresolved, "in")
+        case .recProgress:
+            guard let rows = DsyncPayloads.decodeRecProgress(d) else { return .malformed }
+            let written = DsyncLocal.applyRecProgress(pid, rows)
+            debugLog("[DSYNC] recProgress in rows=\(rows.count) written=\(written)")
         case .reminders:
             guard let rows = DsyncPayloads.decodeReminders(d) else { return .malformed }
             let m = DsyncLocal.channelMap(pid)

@@ -41,7 +41,7 @@ enum SyncCategory: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .servers:       return "Playlists & Servers"
-        case .watchProgress: return "VOD Watch Progress"
+        case .watchProgress: return "Watch Progress"
         case .reminders:     return "Reminders"
         case .preferences:   return "App Preferences"
         case .remoteControl: return "Remote Button Map"
@@ -56,7 +56,7 @@ enum SyncCategory: String, CaseIterable, Identifiable {
         case .servers:
             return "Server configurations, playlist URLs, per-server toggles, and reorder positions."
         case .watchProgress:
-            return "Resume points and last-watched timestamps for movies and TV episodes."
+            return "Resume points and last-watched timestamps for movies, TV episodes, and recordings."
         case .reminders:
             return "Upcoming-program reminders you scheduled from the EPG."
         case .preferences:

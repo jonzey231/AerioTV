@@ -80,6 +80,8 @@ struct DsyncItem: Equatable, Sendable {
     var dsyncSuffix: String? = nil
     var driveOnly: Bool = false
     var dsyncOnly: Bool = false
+    /// More Dispatcharr keys this item's toggle gates (Watch Progress also gates `recProgress`).
+    var dsyncAlso: [String] = []
 
     var scopeKey: String { "syncScope.\(id)" }
     var toggleKey: String { "syncItem.\(id)" }
@@ -102,9 +104,10 @@ enum DsyncItemCatalog {
     }
 
     private static func D(_ id: String, _ label: String, _ names: [String] = [], category: DsyncCategory? = nil,
-                          dsyncSuffix: String? = nil, driveOnly: Bool = false, dsyncOnly: Bool = false) -> DsyncItem {
+                          dsyncSuffix: String? = nil, driveOnly: Bool = false, dsyncOnly: Bool = false,
+                          dsyncAlso: [String] = []) -> DsyncItem {
         DsyncItem(id: id, label: label, names: names, isData: true, category: category,
-                  dsyncSuffix: dsyncSuffix, driveOnly: driveOnly, dsyncOnly: dsyncOnly)
+                  dsyncSuffix: dsyncSuffix, driveOnly: driveOnly, dsyncOnly: dsyncOnly, dsyncAlso: dsyncAlso)
     }
 
     static let groups: [DsyncItemGroup] = [
@@ -187,7 +190,8 @@ enum DsyncItemCatalog {
             D("favorites", "Favorites", category: .favorites, dsyncSuffix: "favorites"),
             D("recents", "Recently Watched", dsyncSuffix: "recents"),
             D("collections", "Collections", dsyncSuffix: "collections"),
-            D("watchProgress", "Watch Progress", category: .watchProgress, dsyncSuffix: "progress"),
+            // Movie and episode resume points ride `progress`; recordings ride `recProgress`.
+            D("watchProgress", "Watch Progress", category: .watchProgress, dsyncSuffix: "progress", dsyncAlso: ["recProgress"]),
             D("reminders", "Reminders", category: .reminders, dsyncSuffix: "reminders"),
             D("watchlist", "Watchlist", category: .watchlist, dsyncSuffix: "watchlist"),
             D("hiddenTitles", "Hidden Titles", dsyncSuffix: "hiddenTitles"),
@@ -207,7 +211,7 @@ enum DsyncItemCatalog {
     static func itemForName(_ name: String) -> DsyncItem? { allItems.first { $0.covers(name) } }
 
     /// The data item for a Dispatcharr key suffix.
-    static func itemForDsync(_ suffix: String) -> DsyncItem? { allItems.first { $0.dsyncSuffix == suffix } }
+    static func itemForDsync(_ suffix: String) -> DsyncItem? { allItems.first { $0.dsyncSuffix == suffix || $0.dsyncAlso.contains(suffix) } }
 }
 
 /// Splits per-lane values for a push: every name goes to the lane its
