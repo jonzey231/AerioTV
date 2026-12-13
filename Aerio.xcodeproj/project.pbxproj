@@ -231,6 +231,8 @@
 		A1B2C3D4E5F67890C10C0001 /* ClockFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */; };
 		A1B2C3D4E5F67890C10C0002 /* ClockFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */; };
 		A1B2C3D4E5F67890C4A10001 /* ChannelNumberEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C4A10003 /* ChannelNumberEntry.swift */; };
+		A1CDD0000000000000000B01 /* ChannelDigitDeduper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */; };
+		A1CDD0000000000000000B02 /* ChannelDigitDeduper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */; };
 		A1B2C3D4E5F67890C4A10002 /* ChannelNumberEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C4A10003 /* ChannelNumberEntry.swift */; };
 		A1B2C3D4E5F67890CAFE0001 /* TVPressGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */; };
 		A1B2C3D4E5F67890CAFE0002 /* TVPressGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */; };
@@ -610,6 +612,7 @@
 		A1B2C3D4E5F67890C0A90003 /* CompanionNowPlaying.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CompanionNowPlaying.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClockFormat.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890C4A10003 /* ChannelNumberEntry.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChannelNumberEntry.swift; sourceTree = "<group>"; };
+		A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelDigitDeduper.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TVPressGesture.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890D1C00003 /* PlayerInfoCardSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PlayerInfoCardSettings.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890E7A70003 /* EventTimeParser.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EventTimeParser.swift; sourceTree = "<group>"; };
@@ -1289,6 +1292,7 @@
 				A1B2C3D4E5F67890E7A70003 /* EventTimeParser.swift */,
 				A1B2C3D4E5F67890C0A90003 /* CompanionNowPlaying.swift */,
 				D5C0DA7A0000000000000F00 /* Dsync */,
+				A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */,
 				A1B2C3D4E5F67890C4A10003 /* ChannelNumberEntry.swift */,
 				A1B2C3D4E5F67890E9600030 /* EPGText.swift */,
 				B1C2D3E4F5A67890ACE00003 /* AudioSessionRefCount.swift */,
@@ -1740,6 +1744,7 @@
 				D5C0DA7A000000000000010A /* DsyncManagerRules.swift in Sources */,
 				D5C0DA7A0000000000000109 /* DispatcharrAppDataClient.swift in Sources */,
 				A1B2C3D4E5F67890C4A10001 /* ChannelNumberEntry.swift in Sources */,
+				A1CDD0000000000000000B01 /* ChannelDigitDeduper.swift in Sources */,
 				A1B2C3D4E5F67890E9600010 /* EPGText.swift in Sources */,
 				B1C2D3E4F5A67890ACE00001 /* AudioSessionRefCount.swift in Sources */,
 				B1C2D3E4F5A67890ACE0A002 /* RemoteInputLogger.swift in Sources */,
@@ -1949,6 +1954,7 @@
 				D5C0DA7A000000000000020A /* DsyncManagerRules.swift in Sources */,
 				D5C0DA7A0000000000000209 /* DispatcharrAppDataClient.swift in Sources */,
 				A1B2C3D4E5F67890C4A10002 /* ChannelNumberEntry.swift in Sources */,
+				A1CDD0000000000000000B02 /* ChannelDigitDeduper.swift in Sources */,
 				A1B2C3D4E5F67890E9600020 /* EPGText.swift in Sources */,
 				B1C2D3E4F5A67890ACE00002 /* AudioSessionRefCount.swift in Sources */,
 				B1C2D3E4F5A67890ACE0A003 /* RemoteInputLogger.swift in Sources */,

@@ -5305,17 +5305,30 @@ final class GuideFocusScratch {
     /// same-row change (our own snap / restore, which must not loop).
     var lastFocusedChannel: String?
     /// Stands the vertical column snap down while a programmatic jump owns
-    /// focus (Menu to the top channel), so the jump is the only writer.
+    /// focus (Menu to the top channel, a search or channel-number jump), so
+    /// the jump is the only writer.
     var verticalSnapInFlight = false
+    /// Ends a jump's stand-down of the column snap. Only the live jump
+    /// does: a canceled one was superseded, and the newer jump owns it.
+    func endVerticalSnapIfLive() {
+        if !Task.isCancelled { verticalSnapInFlight = false }
+    }
     /// The column snap asserting focus onto the anchor-time cell, and the
     /// cell it is writing. Any other landing cancels it: the user moved on,
     /// and a retry from here would pull focus back up the grid (JCBird1012,
     /// 2026-11-05: a held or fast Down rubber-banded a row or two).
     var columnSnapTask: Task<Void, Never>?
     var columnSnapTarget: String?
+    /// The pending search or channel-number jump. A newer jump cancels it,
+    /// so two jumps never write focus at once.
+    var guideJumpTask: Task<Void, Never>?
     /// When focus last moved; the Left handler uses it to tell a real move
     /// from a press that the engine refused at the edge.
     var lastFocusChangeAt = Date.distantPast
+    /// When the guide last ran a move command (an arrow press or a touch
+    /// surface swipe). A programmatic jump yields to any move made after it
+    /// began (see `jumpYieldsToUser`).
+    var lastUserMoveAt = Date.distantPast
     /// iOS #66: channel index a page move is currently asserting focus onto.
     var pagePendingChannelIndex: Int?
     /// Timeline offset before the most recent Right-step (hold-Right revert).
@@ -5407,6 +5420,10 @@ enum GuideArrowFocusVeto {
 enum GuideArrowPressEdges {
     static var downAt: [String: Date] = [:]
     static var upAt: [String: Date] = [:]
+    /// Last down edge of any arrow. A guide jump still placing focus yields
+    /// to an arrow pressed after it began, even before the engine moves
+    /// (see `jumpYieldsToUser`).
+    static var lastArrowDownAt: Date = .distantPast
 
     /// True while `key` is physically held (a press began and has not ended).
     static func isDown(_ key: String) -> Bool {
@@ -5455,6 +5472,10 @@ enum GuideArrowPressEdges {
     }
 
     static func record(_ press: UIPress) {
+        if press.phase == .began,
+           [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(press.type) {
+            lastArrowDownAt = Date()
+        }
         let key: String
         switch press.type {
         case .leftArrow: key = "LEFT"
@@ -5642,6 +5663,14 @@ struct EPGGuideView: View {
     /// SwiftUI-native focusable (the cells are now `.focusable()`, not a
     /// UIKit press overlay) is what finally makes the restore work.
     @FocusState private var focusedProgramID: String?
+
+    /// Programmatic focus target for a row that draws no program cell in
+    /// view (no guide data, or none in the visible hours): its empty-row
+    /// cell, keyed by channel id. Kept apart from `focusedProgramID`, which
+    /// every program-cell rule reads, so those rules see such a row exactly
+    /// as before. Only the channel-number, search, and Back-to-top jumps
+    /// write it.
+    @FocusState private var focusedEmptyRowChannelID: String?
 
     /// Task #185 (guide "gets away"): channel of the previously focused
     /// programme, so the vertical-move corrective snap can tell a channel
@@ -6610,14 +6639,16 @@ struct EPGGuideView: View {
                 // still hours in the future was useless. This keeps the sacred
                 // Menu semantics (top channel) and completes the home position.
                 // Focus the top of the guide. Channel-column cells are non-
-                // focusable on tvOS, so we focus a PROGRAM cell via
-                // focusedProgramID. The very top channel frequently has no
-                // guide data (focusTargetProgramID nil); resolveFocusProgramID
-                // then scans down for the first channel that DOES, so focus
-                // lands on a real cell near the top instead of bailing to the
-                // List toggle (the reported bug). The viewport stays pinned to
-                // guide.top so channel 1 is the topmost visible row.
-                let target = resolveFocusProgramID(preferringChannel: channels.first?.id)
+                // focusable on tvOS, so we focus the top row's drawn cell: its
+                // program in view, or its empty-row cell when it has no guide
+                // data in view (`jumpFocusTarget`, picked once the timeline is
+                // re-anchored). The old target scanned down for a row with
+                // data and could pick a cell no row draws (a program hours
+                // before the visible window), so focus went nowhere (#125
+                // simulator: "assert(top) ... got=nil"). The viewport stays
+                // pinned to guide.top so channel 1 is the topmost visible row.
+                // `target` is the top row's airing program, when it has one.
+                let target = channels.first.flatMap { programID(forChannel: $0.id, containing: Date()) }
                 // Apple TV trace 2026-11-06 14:15:12: with the timeline a few
                 // minutes in the past (under the half-hour re-anchor slop) the
                 // viewport anchor column sat in the PREVIOUS program of the top
@@ -6642,36 +6673,34 @@ struct EPGGuideView: View {
                 }
                 if scrollToTopTask != nil { debugLog("🧭 [GuideFocus] scrollToTop(epg) superseding prior jump task") }
                 scrollToTopTask?.cancel()
+                // A channel-number or search jump still re-asserting its row
+                // would pull focus back down. The newest jump wins.
+                focusScratch.guideJumpTask?.cancel()
+                let startedAt = Date()
                 scrollToTopTask = Task { @MainActor in
-                    guard let target else {
+                    defer { focusScratch.endVerticalSnapIfLive() }
+                    guard let topID = channels.first?.id else {
                         proxy.scrollTo("guide.top", anchor: .top); return
                     }
-                    debugLog("🧭 [GuideFocus] scrollToTop(epg) → prog=\(target) count=\(channels.count)")
+                    // The re-anchor above has already set the timeline, so
+                    // this sees the row as it will draw.
+                    let focusTarget = jumpFocusTarget(forChannel: topID, at: Date())
+                    debugLog("🧭 [GuideFocus] scrollToTop(epg) → \(focusTarget) count=\(channels.count)")
                     focusScratch.verticalSnapInFlight = true
                     focusScratch.columnSnapTask?.cancel()
                     focusScratch.columnSnapTask = nil
                     focusScratch.columnSnapTarget = nil
-                    defer {
-                        // A superseding jump owns the flag now; only the live
-                        // task clears it.
-                        if !Task.isCancelled { focusScratch.verticalSnapInFlight = false }
-                    }
-                    for attempt in 0..<8 {
-                        if Task.isCancelled { return }
+                    _ = await assertJumpFocus(focusTarget, label: "assert(top)", since: startedAt) {
                         proxy.scrollTo("guide.top", anchor: .top)
-                        focusedProgramID = target
-                        try? await Task.sleep(nanoseconds: 70_000_000)
-                        if Task.isCancelled { return }
-                        debugLog("🧭 [GuideFocus] assert(top) attempt=\(attempt) set=\(target) got=\(focusedProgramID ?? "nil")")
-                        if focusedProgramID == target { break }
                     }
                     // The focus engine reveal-scrolls the freshly focused cell
                     // and can stop a row short of the absolute top, leaving the
                     // first channel hidden just above the viewport. Let the
                     // engine settle, then force the top so ch1 is the topmost
-                    // visible row.
+                    // visible row. Not after the user moved: that would scroll
+                    // their row away.
                     try? await Task.sleep(nanoseconds: 300_000_000)
-                    if Task.isCancelled { return }
+                    if Task.isCancelled || userMovedSince(startedAt) { return }
                     proxy.scrollTo("guide.top", anchor: .top)
                     debugLog("🧭 [GuideFocus] scrollToTop(epg) final force-top, focus=\(focusedProgramID ?? "nil")")
                     scrollToTopTask = nil
@@ -7315,6 +7344,7 @@ struct EPGGuideView: View {
     /// type-check budget once the page-press catcher joined the chain
     /// (archive-only failure; the beta compiler managed the inline form).
     private func handleGuideMoveCommand(_ direction: MoveCommandDirection) {
+        focusScratch.lastUserMoveAt = Date()
         // #42 Part 1: only scroll the EPG timeline when a guide program
         // cell is actually focused. A held Left whose focus has jumped to
         // the "All" pill still resolves ONE onMoveCommand(.left) into the
@@ -8267,7 +8297,8 @@ struct EPGGuideView: View {
                 // engine's candidate scoring always preferred the next row.
                 GuideEmptyRowButton(
                     label: emptyRowLabel(for: channel),
-                    width: max(1, visibleProgramWidth), rowHeight: rowHeight
+                    width: max(1, visibleProgramWidth), rowHeight: rowHeight,
+                    channelID: channel.id, focusedRow: $focusedEmptyRowChannelID
                 ) { onSelectChannel(channel) }
                 .modifier(GuideHOffsetModifier(scroll: hScroll, sign: -1))
                 #else
@@ -8642,23 +8673,145 @@ struct EPGGuideView: View {
         defaults.removeObject(forKey: "guideJumpChannelID")
         defaults.removeObject(forKey: "guideJumpStart")
         let start = Date(timeIntervalSince1970: startTS)
-        Task { @MainActor in
+        focusScratch.guideJumpTask?.cancel()
+        // A top-of-guide jump still re-asserting the first row would pull
+        // focus back up. The newest jump wins.
+        scrollToTopTask?.cancel()
+        scrollToTopTask = nil
+        #if os(tvOS)
+        let startedAt = Date()
+        #endif
+        focusScratch.guideJumpTask = Task { @MainActor in
             // Let the guide's own initial scroll-to-now settle first.
             try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+            #if os(tvOS)
+            // An arrow pressed in this wait is the user's next move, made
+            // from where focus was: scrolling away now would strand focus
+            // off screen (#125 simulator: Down 217 ms after Select moved a
+            // row, then the jump scrolled the grid to the number's row).
+            if userMovedSince(startedAt) {
+                debugLog("🧭 [GuideFocus] guide jump yielded before scrolling: the user moved")
+                return
+            }
+            #endif
             withAnimation(.easeInOut(duration: 0.3)) {
                 proxy.scrollTo(channelID, anchor: .center)
                 let lead = pixelsPerHour * 0.25
                 horizontalOffset = min(0, max(maxHorizontalOffset, -xOffset(for: start) + lead))
             }
             #if os(tvOS)
-            guideFocusTargetChannelID = channelID
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            if let target = focusTargetProgramID(forChannel: channelID) {
-                focusedProgramID = target
-            }
+            await focusJumpedRow(channelID, at: start, proxy: proxy, since: startedAt)
             #endif
         }
     }
+
+    #if os(tvOS)
+    /// Focus the jumped-to row's cell at `time` (see `jumpFocusTarget`). A
+    /// row scrolled in from off screen may not exist yet, so one focus write
+    /// can be dropped. So re-assert, as the return-from-player refocus does,
+    /// with the column snap stood down so this is the only writer.
+    @MainActor
+    private func focusJumpedRow(_ channelID: String, at time: Date, proxy: ScrollViewProxy,
+                                since startedAt: Date) async {
+        defer { focusScratch.endVerticalSnapIfLive() }
+        guideFocusTargetChannelID = channelID
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        guard !Task.isCancelled else { return }
+        let target = jumpFocusTarget(forChannel: channelID, at: time)
+        focusScratch.columnSnapTask?.cancel()
+        focusScratch.columnSnapTask = nil
+        focusScratch.columnSnapTarget = nil
+        focusScratch.verticalSnapInFlight = true
+        _ = await assertJumpFocus(target, label: "guide jump", since: startedAt) {
+            proxy.scrollTo(channelID, anchor: .center)
+        }
+    }
+
+    /// The user moved (an arrow press, or a move command from a swipe)
+    /// after `date`.
+    private func userMovedSince(_ date: Date) -> Bool {
+        GuideArrowPressEdges.lastArrowDownAt > date || focusScratch.lastUserMoveAt > date
+    }
+
+    /// Where focus sits, in jump terms.
+    private var currentJumpFocus: GuideJumpFocus? {
+        if let pid = focusedProgramID { return .program(pid) }
+        if let channelID = focusedEmptyRowChannelID { return .emptyRow(channelID) }
+        return nil
+    }
+
+    private func writeJumpFocus(_ target: GuideJumpFocus) {
+        switch target {
+        case .program(let id): focusedProgramID = id
+        case .emptyRow(let channelID): focusedEmptyRowChannelID = channelID
+        }
+    }
+
+    /// The cell a jump to `channelID` at `time` focuses: one the row really
+    /// draws in view. The program airing at `time` when the row draws it,
+    /// else the drawn program nearest `time`, else the row's empty-row cell
+    /// (no guide data, or none in the visible hours). The old target fell
+    /// back to the channel's first program, often hours before the visible
+    /// window and so never drawn: the write went nowhere and focus stayed on
+    /// the row it came from (#125 simulator, "set=... got=nil" for every
+    /// attempt). The row also builds cells up to about 90 minutes past each
+    /// edge of the view; one of those is the last resort, since a row that
+    /// builds any program cell draws no empty-row cell.
+    private func jumpFocusTarget(forChannel channelID: String, at time: Date) -> GuideJumpFocus {
+        let progs = guideStore.programs[channelID] ?? []
+        func distance(_ p: GuideProgram) -> TimeInterval {
+            if p.start <= time && time < p.end { return 0 }
+            return min(abs(p.start.timeIntervalSince(time)), abs(p.end.timeIntervalSince(time)))
+        }
+        func nearest(from: Date, to: Date) -> GuideProgram? {
+            visibleSlice(of: progs, from: from, to: to).min { distance($0) < distance($1) }
+        }
+        let viewStart = timeAtViewportLeft
+        let viewEnd = viewStart.addingTimeInterval(Double(visibleProgramWidth / totalGridWidth) * totalDuration)
+        if let onScreen = nearest(from: viewStart, to: viewEnd) { return .program(onScreen.id) }
+        let built = visibleTimeRange(sliceOffset: horizontalOffset)
+        let hour: TimeInterval = 3600
+        let builtStart = Date(timeIntervalSinceReferenceDate:
+            (built.start.timeIntervalSinceReferenceDate / hour).rounded(.down) * hour)
+        let builtEnd = Date(timeIntervalSinceReferenceDate:
+            (built.end.timeIntervalSinceReferenceDate / hour).rounded(.up) * hour)
+        if let offScreen = nearest(from: builtStart, to: builtEnd) { return .program(offScreen.id) }
+        return .emptyRow(channelID)
+    }
+
+    /// Writes a jump's focus target until it sticks. It yields at once to a
+    /// move the user made after the jump began (`startedAt`). After the
+    /// first write it retries only while focus stays where that write left
+    /// it (a dropped write), and stops on any other landing, the rule the
+    /// column snap follows: a later landing is the user's, or the engine's,
+    /// and is kept. Returns true when focus landed on the target.
+    @MainActor
+    private func assertJumpFocus(_ target: GuideJumpFocus, label: String, since startedAt: Date,
+                                 reveal: () -> Void) async -> Bool {
+        var firstLanding: GuideJumpFocus??
+        for attempt in 0..<8 {
+            if Task.isCancelled { return false }
+            if userMovedSince(startedAt) {
+                debugLog("🧭 [GuideFocus] \(label) yielded: the user moved (attempt \(attempt))")
+                return false
+            }
+            if let firstLanding, currentJumpFocus != firstLanding {
+                debugLog("🧭 [GuideFocus] \(label) stopped: focus moved on to \(currentJumpFocus?.description ?? "nil") (attempt \(attempt))")
+                return false
+            }
+            reveal()
+            writeJumpFocus(target)
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            if Task.isCancelled { return false }
+            let landed = currentJumpFocus
+            debugLog("🧭 [GuideFocus] \(label) attempt=\(attempt) set=\(target) got=\(landed?.description ?? "nil")")
+            if landed == target { return true }
+            if firstLanding == nil { firstLanding = .some(landed) }
+        }
+        return false
+    }
+    #endif
 
     /// Time span the program area shows at the current horizontal offset,
     /// padded 30 min each side. Shared by the program rows and the time strip
@@ -10327,12 +10480,31 @@ private struct GuideProgramButton: View {
     #endif
 }
 
+#if os(tvOS)
+/// A guide jump's focus target: a program cell, or the empty-row cell of a
+/// row that draws no program in view (`EPGGuideView.jumpFocusTarget`).
+private enum GuideJumpFocus: Equatable, CustomStringConvertible {
+    case program(String)
+    case emptyRow(String)
+
+    var description: String {
+        switch self {
+        case .program(let id): return id
+        case .emptyRow(let channelID): return "empty-row(\(channelID))"
+        }
+    }
+}
+#endif
+
 // MARK: - Guide Empty Row Button (tvOS, channels without EPG data)
 #if os(tvOS)
 private struct GuideEmptyRowButton: View {
     let label: String
     let width: CGFloat
     let rowHeight: CGFloat
+    /// Lets a guide jump focus this row (`focusedEmptyRowChannelID`).
+    let channelID: String
+    var focusedRow: FocusState<String?>.Binding
     let action: () -> Void
     @FocusState private var isFocused: Bool
 
@@ -10346,6 +10518,7 @@ private struct GuideEmptyRowButton: View {
         }
         .buttonStyle(GuideButtonStyle())
         .focused($isFocused)
+        .focused(focusedRow, equals: channelID)
     }
 }
 #endif
