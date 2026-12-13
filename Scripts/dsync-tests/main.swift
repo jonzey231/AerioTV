@@ -1399,4 +1399,107 @@ do {
        "a cleared Preferences backup resets converge for all its categories")
 }
 
+// MARK: - recProgress (Android RecProgressTest; shared fixture rec_progress_rows.json)
+
+do {
+    let now: Int64 = 1_765_600_000
+    let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("rec_progress_rows.json")
+    guard let raw = try? String(contentsOf: url, encoding: .utf8) else { fatalError("missing rec_progress_rows.json") }
+    let fixture = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let input = [
+        RecProgressRow(recordingId: 7, position: 3590, duration: 3600, updatedAt: 1_765_500_000, finished: true),
+        RecProgressRow(recordingId: 42, position: 100, duration: 3600, updatedAt: 1_765_000_000, finished: false),
+        RecProgressRow(recordingId: 42, position: 1830, duration: 3600, updatedAt: 1_765_584_000, finished: false),
+        RecProgressRow(recordingId: 9, position: 600, duration: 0, updatedAt: 1_765_400_000, finished: false, tail: Tail(extra: [.string("x")])),
+        // Finished more than 30 days before now: dropped by the progress cap.
+        RecProgressRow(recordingId: 5, position: 3600, duration: 3600, updatedAt: 1_760_000_000, finished: true),
+    ]
+    let expected = [
+        RecProgressRow(recordingId: 42, position: 1830, duration: 3600, updatedAt: 1_765_584_000, finished: false),
+        RecProgressRow(recordingId: 7, position: 3590, duration: 3600, updatedAt: 1_765_500_000, finished: true),
+        RecProgressRow(recordingId: 9, position: 600, duration: 0, updatedAt: 1_765_400_000, finished: false, tail: Tail(extra: [.string("x")])),
+    ]
+    // encodeMatchesSharedFixtureByteForByte / decodeSharedFixture
+    eq(DsyncJSONEncoder.encode(DsyncPayloads.encodeRecProgress(nil, input, now: now)), fixture, "recProgress encode = shared fixture bytes")
+    eq(DsyncPayloads.decodeRecProgress(obj(fixture)) ?? [], expected, "recProgress decodes the shared fixture")
+    eq(DsyncJSONEncoder.encode(DsyncPayloads.encodeRecProgress(nil, expected, now: now)), fixture, "recProgress re-encode keeps tails")
+    // malformedAndEmpty
+    check(DsyncPayloads.decodeRecProgress(obj(#"{"rows":[["42",1,2,3,0]]}"#)) == nil, "string id is malformed")
+    check(DsyncPayloads.decodeRecProgress(obj(#"{"rows":[[42,1,2]]}"#)) == nil, "missing updatedAt is malformed")
+    check(DsyncPayloads.decodeRecProgress(obj(#"{"rows":7}"#)) == nil, "rows not an array is malformed")
+    eq(DsyncPayloads.decodeRecProgress(obj("{}")) ?? [RecProgressRow(recordingId: 0, position: 0, duration: 0, updatedAt: 0, finished: false)], [], "absent rows = empty")
+    eq(DsyncPayloads.decodeRecProgress(obj(#"{"rows":[[3,10,null,20]]}"#)) ?? [],
+       [RecProgressRow(recordingId: 3, position: 10, duration: 0, updatedAt: 20, finished: false)], "duration and finished optional")
+    // mergeIsTheProgressRule
+    let local = [RecProgressRow(recordingId: 1, position: 50, duration: 100, updatedAt: 200, finished: false),
+                 RecProgressRow(recordingId: 2, position: 10, duration: 100, updatedAt: 300, finished: false)]
+    let remote = [RecProgressRow(recordingId: 1, position: 80, duration: 100, updatedAt: 250, finished: false),
+                  RecProgressRow(recordingId: 2, position: 90, duration: 100, updatedAt: 300, finished: true),
+                  RecProgressRow(recordingId: 3, position: 5, duration: 100, updatedAt: 100, finished: false)]
+    let merged = DsyncMerge.recProgress(local, remote)
+    eq(merged.map(\.recordingId), [2, 1, 3], "merge order newest first")
+    eq(merged.first { $0.recordingId == 1 }?.position, 80, "newer server row wins")
+    eq(merged.first { $0.recordingId == 2 }?.position, 10, "a tie keeps this device's row")
+    eq(merged.first { $0.recordingId == 3 }?.position, 5, "a server-only row is kept")
+    check(DsyncGate.ROW_MERGE_KEYS.contains(.recProgress), "recProgress merges per row")
+    eq(DsyncGate.onNewerPull(.recProgress, dirty: true, dirtyAt: 10, remoteAt: 5), .merge, "dirty pull merges")
+    // capKeepsThe300Newest
+    let many = (1...320).map { RecProgressRow(recordingId: $0, position: 1, duration: 2, updatedAt: Int64($0) + now - 1000, finished: false) }
+    let capped = DsyncPayloads.capRecProgress(many, now: now)
+    eq(capped.count, 300, "cap 300")
+    eq(capped.first?.recordingId, 320, "newest first")
+    check(!capped.contains { $0.recordingId <= 20 }, "oldest dropped")
+    // recordingIdsFromLocalKeys
+    eq(DsyncPayloads.recordingIdOf("dvr-42"), 42, "dvr-42")
+    eq(DsyncPayloads.recordingIdOf("dvr-0"), nil, "dvr-0")
+    eq(DsyncPayloads.recordingIdOf("dvr-abc"), nil, "dvr-abc")
+    eq(DsyncPayloads.recordingIdOf("42"), nil, "bare id")
+    eq(DsyncPayloads.recordingIdOf("local-1A2B"), nil, "on-device capture")
+    eq(DsyncPayloads.recProgressVideoId(42), "dvr-42", "local key")
+    // keyWiringAndCatalog
+    eq(DsyncKey.recProgress.suffix, "recProgress", "suffix")
+    eq(DsyncKey.recProgress.category, .watchProgress, "Watch Progress category")
+    eq(DsyncItemCatalog.itemForDsync("recProgress")?.id, "watchProgress", "the Watch Progress toggle gates it")
+    eq(DsyncItemCatalog.itemForDsync("progress")?.id, "watchProgress", "progress unchanged")
+    eq(DsyncCoexistence.cloudFileFor(.recProgress), .watchProgress, "iCloud file")
+    check(!DsyncCoexistence.FORCE_KEYS.contains(.recProgress), "never part of the setup-choice replace")
+    eq(DsyncV2.SCHEMA, 3, "a new category needs no schema bump")
+    check(DsyncReadiness.cacheFor(.recProgress) == nil, "no id cache")
+    eq(DsyncV2.TRIMS.map(\.label), [
+        "progress: oldest down to 200", "progress: oldest down to 100", "recProgress: oldest down to 100", "recents: down to 25",
+        "watchlist: oldest down to 300", "hiddenTitles: oldest down to 300",
+        "watchlist: oldest down to 150", "hiddenTitles: oldest down to 150", "favorites: down to 500",
+    ], "trim order matches Android")
+    // documentWithoutTheCategoryDecodes / olderReaderIgnoresAndPreservesTheCategory
+    let movie = ProgressRow(vodId: 8812, type: "m", position: 60, duration: 7200, updatedAt: now, finished: false,
+                            seriesId: nil, season: 0, episode: 0, title: "A Movie")
+    let older = DsyncV2.encodeBucket(nil, deviceId: "OLD", appVersion: "0.5.14", updatedAt: now, replace: [
+        (.progress, DsyncV2.encodeCategory(nil, deviceId: "OLD", updatedAt: now, data: DsyncPayloads.encodeProgress(nil, [movie], now: now))),
+    ])
+    guard case .ok(let ob) = DsyncV2.decode(older) else { fatalError("older document") }
+    check(DsyncV2.category(ob, .recProgress) == nil, "absent category = nothing to apply")
+    let rec = DsyncV2.encodeCategory(nil, deviceId: "NEW", updatedAt: now, data: DsyncPayloads.encodeRecProgress(nil, input, now: now))
+    let doc = DsyncV2.encodeBucket(older, deviceId: "NEW", appVersion: "1.8.46", updatedAt: now + 10, replace: [(.recProgress, rec)])
+    guard case .ok(let b) = DsyncV2.decode(doc), let pEnv = DsyncV2.category(b, .progress)?.envelope,
+          let prog = DsyncPayloads.decodeProgress(pEnv.data) else { fatalError("new document") }
+    eq(prog.map(\.vodId), [8812], "movie progress untouched by recording rows")
+    let olderProg = DsyncV2.encodeCategory(nil, deviceId: "OLD", updatedAt: now + 20, data: DsyncPayloads.encodeProgress(nil, prog, now: now + 20))
+    let rewritten = DsyncV2.encodeBucket(b.raw, deviceId: "OLD", appVersion: "0.5.14", updatedAt: now + 20, replace: [(.progress, olderProg)])
+    eq(rewritten["categories"]?.asObject?["recProgress"].map(DsyncJSONEncoder.encode), DsyncJSONEncoder.encode(.object(rec)),
+       "an older build's PUT sends recProgress back byte for byte")
+    guard case .ok(let again) = DsyncV2.decode(rewritten), let rEnv = DsyncV2.category(again, .recProgress)?.envelope else { fatalError("rewritten") }
+    eq(DsyncPayloads.decodeRecProgress(rEnv.data) ?? [], expected, "recProgress survives the older rewrite")
+    // trimStepKeepsTheNewest
+    let rows150 = (1...150).map { RecProgressRow(recordingId: $0, position: 1, duration: 2, updatedAt: Int64($0), finished: false) }
+    let big = DsyncV2.encodeBucket(nil, deviceId: "DEV-A", appVersion: "x", updatedAt: now, replace: [
+        (.recProgress, DsyncV2.encodeCategory(nil, deviceId: "DEV-A", updatedAt: now, data: DsyncPayloads.encodeRecProgress(nil, rows150, now: 200))),
+    ])
+    let step = DsyncV2.TRIMS.firstIndex { $0.key == .recProgress }!
+    let trimmed = DsyncV2.applyTrim(big, step)!
+    let tdata = trimmed["categories"]?.asObject?["recProgress"]?.asObject?["data"]?.asObject ?? DsyncObject()
+    let kept = DsyncPayloads.decodeRecProgress(tdata) ?? []
+    eq(kept.count, 100, "trim keeps 100")
+    eq(kept.first?.recordingId, 150, "trim keeps the newest")
+}
+
 if failures == 0 { print("ALL TESTS PASSED") } else { exit(1) }

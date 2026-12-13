@@ -16,7 +16,9 @@ import CryptoKit
 
 enum DsyncKey: String, CaseIterable, Sendable {
     case favorites, recents, progress, reminders, watchlist, hiddenTitles, hiddenGroups, groupOrder,
-         settings, remoteMap, radioDefault, collections, profiles, tmdbKey
+         settings, remoteMap, radioDefault, collections, profiles, tmdbKey,
+         /// DVR recording resume points: see RecProgressRow. Gated by the Watch Progress toggle.
+         recProgress
 
     var suffix: String { rawValue }
 
@@ -27,7 +29,7 @@ enum DsyncKey: String, CaseIterable, Sendable {
     var category: DsyncCategory? {
         switch self {
         case .favorites, .recents, .collections: return .favorites
-        case .progress: return .watchProgress
+        case .progress, .recProgress: return .watchProgress
         case .reminders: return .reminders
         case .watchlist, .hiddenTitles: return .watchlist
         case .hiddenGroups, .groupOrder, .settings, .remoteMap, .radioDefault: return .preferences
@@ -220,6 +222,28 @@ struct ProgressRow: Equatable, Sendable {
     var season: Int
     var episode: Int
     var title: String
+    var tail = Tail()
+}
+
+/// Dispatcharr Sync category `recProgress` (2026-12-13): DVR recording resume
+/// points. A category of its own, never a row type inside `progress`: builds
+/// that predate it read an unknown `progress` type as a movie with that id,
+/// while an unknown category is ignored on pull and sent back untouched on
+/// push. One row per Dispatcharr recording, in this order:
+/// `[recordingId, position, duration, updatedAt, finished]`.
+/// recordingId is the Dispatcharr recording id (the local progress key
+/// "dvr-<id>" without its prefix); position and duration are seconds;
+/// updatedAt is Unix seconds; finished is 1 or 0. Positions past the fifth
+/// are a newer writer's and round-trip. Scope, merge (the newest updatedAt
+/// wins, a tie keeps this device's row), and cap (finished rows older than
+/// 30 days go, then the 300 newest stay) are those of `progress`.
+/// Example data: {"rows":[[42,1830,3600,1765584000,0]]}
+struct RecProgressRow: Equatable, Sendable {
+    var recordingId: Int
+    var position: Int64
+    var duration: Int64
+    var updatedAt: Int64
+    var finished: Bool
     var tail = Tail()
 }
 
@@ -423,6 +447,38 @@ enum DsyncPayloads {
     /// Finished rows older than 30 days go first, then the 300 newest by updatedAt stay.
     static func capProgress(_ rows: [ProgressRow], now: Int64, cap: Int = DsyncLimits.PROGRESS) -> [ProgressRow] {
         Array(rows.groupedOrdered { "\($0.type)|\($0.vodId)" }.map { $0.1.maxByFirst { $0.updatedAt }! }
+            .filter { !($0.finished && now - $0.updatedAt > DsyncLimits.FINISHED_MAX_AGE_S) }
+            .stableSorted(by: { $0.updatedAt }, descending: true).prefix(cap))
+    }
+
+    // recProgress (see RecProgressRow)
+    static let REC_PROGRESS_PREFIX = "dvr-"
+
+    /// The Dispatcharr recording id of a local progress key "dvr-<id>", or nil for any other key.
+    static func recordingIdOf(_ videoId: String) -> Int? {
+        guard videoId.hasPrefix(REC_PROGRESS_PREFIX), let id = Int32(videoId.dropFirst(REC_PROGRESS_PREFIX.count)), id > 0 else { return nil }
+        return Int(id)
+    }
+
+    /// The local progress key of a Dispatcharr recording id.
+    static func recProgressVideoId(_ recordingId: Int) -> String { REC_PROGRESS_PREFIX + String(recordingId) }
+
+    static func decodeRecProgress(_ data: DsyncObject) -> [RecProgressRow]? {
+        mapRows(data) { r in
+            guard let id = r.at(0)?.asInt, let pos = r.at(1)?.asLong, let at = r.at(3)?.asLong else { return nil }
+            return RecProgressRow(recordingId: id, position: pos, duration: r.at(2)?.asLong ?? 0, updatedAt: at,
+                                  finished: (r.at(4)?.asInt ?? 0) == 1, tail: tailOf(r, 5))
+        }
+    }
+    static func recProgressRowJson(_ p: RecProgressRow) -> DsyncJSON {
+        plusTail([.int(p.recordingId), .long(p.position), .long(p.duration), .long(p.updatedAt), .int(p.finished ? 1 : 0)], p.tail)
+    }
+    static func encodeRecProgress(_ base: DsyncObject?, _ rows: [RecProgressRow], now: Int64) -> DsyncObject {
+        base.with(("rows", .array(capRecProgress(rows, now: now).map { recProgressRowJson($0) })))
+    }
+    /// The progress cap: finished rows older than 30 days go first, then the 300 newest by updatedAt stay.
+    static func capRecProgress(_ rows: [RecProgressRow], now: Int64, cap: Int = DsyncLimits.PROGRESS) -> [RecProgressRow] {
+        Array(rows.groupedOrdered { $0.recordingId }.map { $0.1.maxByFirst { $0.updatedAt }! }
             .filter { !($0.finished && now - $0.updatedAt > DsyncLimits.FINISHED_MAX_AGE_S) }
             .stableSorted(by: { $0.updatedAt }, descending: true).prefix(cap))
     }
@@ -712,6 +768,20 @@ enum DsyncMerge {
         return out.values.stableSorted(by: { $0.updatedAt }, descending: true)
     }
 
+    /// recProgress: the progress rule, per recording id (newest updatedAt wins; a tie keeps the local row).
+    static func recProgress(_ local: [RecProgressRow], _ remote: [RecProgressRow]) -> [RecProgressRow] {
+        var out = DsyncOrderedMap<Int, RecProgressRow>()
+        for r in remote + local {
+            let cur = out[r.recordingId]
+            if cur == nil || r.updatedAt >= cur!.updatedAt {
+                var n = r
+                if let cur, r.tail.extra.isEmpty { n.tail = cur.tail }
+                out[r.recordingId] = n
+            }
+        }
+        return out.values.stableSorted(by: { $0.updatedAt }, descending: true)
+    }
+
     static func recents(_ local: [RecentRow], _ remote: [RecentRow]) -> [RecentRow] {
         var out = DsyncOrderedMap<Int, RecentRow>()
         for r in remote + local {
@@ -725,7 +795,7 @@ enum DsyncMerge {
 /// Pending-write and dirty-key rules (section 7).
 enum DsyncGate {
     /// Keys merged row by row with the server copy when this device has an unsent change.
-    static let ROW_MERGE_KEYS: Set<DsyncKey> = [.favorites, .recents, .progress, .collections, .reminders]
+    static let ROW_MERGE_KEYS: Set<DsyncKey> = [.favorites, .recents, .progress, .collections, .reminders, .recProgress]
 
     /// Reminders union by identity (channelId, start); local row first.
     static func remindersUnion(_ local: [ReminderRow], _ remote: [ReminderRow]) -> [ReminderRow] {
@@ -943,6 +1013,8 @@ enum DsyncCoexistence {
         switch key {
         case .profiles, .tmdbKey: return nil
         case .remoteMap, .radioDefault: return .preferences
+        // Recording rows already ride the iCloud Watch Progress snapshot.
+        case .recProgress: return .watchProgress
         default:
             guard let f = SetupSourceChoice.cloudFile(key.suffix) else { preconditionFailure("no cloud file for \(key.suffix)") }
             return f
@@ -958,6 +1030,7 @@ enum DsyncCoexistence {
         case .favorites: return DsyncPayloads.decodeFavorites(data)?.distinctOrdered().count ?? 0
         case .recents: return DsyncPayloads.decodeRecents(data)?.distinctBy { $0.channelId }.count ?? 0
         case .progress: return DsyncPayloads.decodeProgress(data)?.distinctBy { "\($0.type)|\($0.vodId)" }.count ?? 0
+        case .recProgress: return DsyncPayloads.decodeRecProgress(data)?.distinctBy { $0.recordingId }.count ?? 0
         case .reminders: return DsyncPayloads.decodeReminders(data)?.count ?? 0
         case .watchlist, .hiddenTitles: return DsyncPayloads.decodeVodMarks(data)?.distinctBy { "\($0.type)|\($0.vodId)" }.count ?? 0
         case .collections: return DsyncPayloads.decodeCollections(data)?.count ?? 0
