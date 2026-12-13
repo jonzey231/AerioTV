@@ -505,7 +505,7 @@ final class DispatcharrSyncManager: ObservableObject {
         }
     }
 
-    private static let swiftDataKeys: Set<DsyncKey> = [.progress, .watchlist]
+    private static let swiftDataKeys: Set<DsyncKey> = [.progress, .watchlist, .recProgress]
 
     private func scan(swiftData: Bool) {
         // A switch swaps every local store (ProfileDataStore): that is not a local edit
@@ -1893,6 +1893,13 @@ final class DispatcharrSyncManager: ObservableObject {
             let have = Set(local.map { "\($0.type)|\($0.vodId)" })
             let heldRows = isBase(s) ? held.progress(pid).filter { !have.contains("\($0.type)|\($0.vodId)") } : []
             return DsyncPayloads.encodeProgress(base, DsyncMerge.progress(local + heldRows, remote), now: now)
+        case .recProgress:
+            // Rows are keyed by the Dispatcharr recording id itself: no id cache, nothing held.
+            let local = DsyncLocal.recProgressLocal(pid)
+            let remote = base.flatMap { DsyncPayloads.decodeRecProgress($0) } ?? []
+            let out = DsyncPayloads.encodeRecProgress(base, DsyncMerge.recProgress(local, remote), now: now)
+            debugLog("[DSYNC] recProgress out local=\(local.count) server=\(remote.count) out=\(DsyncCoexistence.rowCount(key, out))")
+            return out
         case .reminders:
             let m = DsyncLocal.channelMap(pid)
             let all = DsyncLocal.reminders()
@@ -2089,6 +2096,10 @@ final class DispatcharrSyncManager: ObservableObject {
             var written = 0
             let unresolved = await DsyncLocal.applyProgress(server, rows, written: &written)
             await holdProgress(s, server, unresolved, "in")
+        case .recProgress:
+            guard let rows = DsyncPayloads.decodeRecProgress(d) else { return .malformed }
+            let written = DsyncLocal.applyRecProgress(pid, rows)
+            debugLog("[DSYNC] recProgress in rows=\(rows.count) written=\(written)")
         case .reminders:
             guard let rows = DsyncPayloads.decodeReminders(d) else { return .malformed }
             let m = DsyncLocal.channelMap(pid)

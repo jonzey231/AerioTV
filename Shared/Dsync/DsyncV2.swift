@@ -199,6 +199,7 @@ enum DsyncV2 {
     static let TRIMS: [Trim] = [
         Trim(key: .progress, label: "progress: oldest down to 200") { keepNewest($0, 4, 200) },
         Trim(key: .progress, label: "progress: oldest down to 100") { keepNewest($0, 4, 100) },
+        Trim(key: .recProgress, label: "recProgress: oldest down to 100") { keepNewest($0, 3, 100) },
         Trim(key: .recents, label: "recents: down to 25") { keepNewest($0, 1, 25) },
         Trim(key: .watchlist, label: "watchlist: oldest down to 300") { keepNewest($0, 2, 300) },
         Trim(key: .hiddenTitles, label: "hiddenTitles: oldest down to 300") { keepNewest($0, 2, 300) },
