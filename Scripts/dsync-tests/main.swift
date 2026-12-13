@@ -505,6 +505,15 @@ do {
     let f = DsyncSettingsValidator.filter(["trueBlack": .bool(true), "selectedTheme": .string("Nope")])
     eq(f.accepted, ["trueBlack": .bool(true)], "filter accepted")
     eq(f.ignored, [#"selectedTheme="Nope""#], "filter ignored line")
+    check(DsyncSettingsValidator.accepts("selectedTheme", .string("Primetime")), "Primetime theme accepted")
+    check(!DsyncSettingsValidator.accepts("selectedTheme", .string("primetime")), "theme names are case sensitive")
+    eq(DsyncSettingsValidator.unknownEnumNames(["selectedTheme": .string("Ocean"), "trueBlack": .string("x")]),
+       Set(["selectedTheme"]), "an unknown enum string is listed; a wrong type is not")
+    eq(DsyncSettingsValidator.unknownEnumNames(["selectedTheme": .string("Primetime")]), Set<String>(), "a known theme is not listed")
+    eq(DsyncPayloads.unreadableRemoteNames(obj(#"{"v":{"selectedTheme":"FutureTheme","trueBlack":"oops","textScale":1.2},"tv":{"appearanceMode":"hyper"}}"#)),
+       Set(["selectedTheme", "appearanceMode"]), "newer enum values on the server are left alone")
+    eq(DsyncPayloads.unreadableRemoteNames(nil), Set<String>(), "no remote, nothing to leave")
+    eq(DsyncPayloads.unreadableRemoteNames(obj(#"{"v":{"selectedTheme":"Aerio"}}"#)), Set<String>(), "a readable value is pushed normally")
 
     // PIN hash (schema 4.12).
     eq(DsyncPinHash.hash(saltHex: "00ff", normalizedPin: "1234")?.count, 64, "sha256 hex")

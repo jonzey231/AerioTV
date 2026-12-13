@@ -195,6 +195,23 @@ do {
     let older = PrefKeyMerge.merge(remote: PrefKeyMerge.State(v: ["a": "r"], tv: [:], mobile: [:], times: [:]), remoteEnvelope: 700,
                                    local: PrefKeyMerge.State(v: ["a": "l"], tv: [:], mobile: [:], times: ["v:a": 600]))
     eq(older.v["a"], "r", "older file without times: its envelope time stands in")
+    // A value this build cannot read must not move the baseline, or this device's own
+    // value reads as "changed here, now" on the next push and overwrites the newer one.
+    do {
+        let mine = PrefKeyMerge.State(v: ["theme": "Aerio", "x": "1"], tv: [:], mobile: [:], times: [:])
+        let theirs = PrefKeyMerge.State(v: ["theme": "FutureTheme", "x": "2"], tv: [:], mobile: [:], times: ["v:theme": 100, "v:x": 100])
+        let merged = PrefKeyMerge.merge(remote: theirs, remoteEnvelope: 0, local: mine)
+        eq(merged.v["theme"], "FutureTheme", "the newer remote value is kept by the merge")
+        let base = PrefKeyMerge.baseline(merged: merged, local: mine, unreadable: { k, v in k == "theme" && v == "FutureTheme" })
+        eq(base["v:theme"], "Aerio", "an unreadable remote value keeps this device's own baseline")
+        eq(base["v:x"], "2", "a readable value's baseline is the merged one")
+        let stamped = PrefKeyMerge.localTimes(mine, baseline: base, previous: [:], nowMs: 999)
+        check(stamped["v:theme"] == nil, "so the unchanged local theme is not stamped as a change")
+        let bad = PrefKeyMerge.localTimes(mine, baseline: PrefKeyMerge.flat(merged), previous: [:], nowMs: 999)
+        eq(bad["v:theme"], 999, "the old baseline (merged values) would have stamped it and overwritten the remote one")
+        let none = PrefKeyMerge.baseline(merged: merged, local: .init(v: [:], tv: [:], mobile: [:], times: [:]), unreadable: { k, _ in k == "theme" })
+        check(none["v:theme"] == nil, "no local value for it: no baseline entry")
+    }
     let first = PrefKeyMerge.localTimes(local, baseline: nil, previous: [:], nowMs: 999)
     check(first.isEmpty, "first run (no baseline): nothing stamped, values of unknown age")
     let later = PrefKeyMerge.localTimes(local, baseline: ["v:a": "l", "v:b": "old"], previous: ["v:a": 400], nowMs: 999)

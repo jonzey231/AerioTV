@@ -133,7 +133,7 @@ enum DsyncSettingsMap {
         return nil
     }
 
-    static let THEMES = ["Aerio", "Midnight", "Sunset", "Forest", "Lavender", "Monochrome", "Light", "Custom"]
+    static let THEMES = ["Aerio", "Midnight", "Sunset", "Forest", "Lavender", "Monochrome", "Light", "Primetime", "Custom"]
     static let TABS: [(String, String)] = [
         ("LiveTV", "livetv"), ("DVR", "dvr"), ("Movies", "movies"), ("TVShows", "tvshows"), ("Settings", "settings"),
     ]

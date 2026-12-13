@@ -574,8 +574,13 @@ final class CloudSnapshotSync: ObservableObject {
         // with no suspension point in between; turning iCloud off stops only the next file.
         let ok = commit(c, text, why: label ?? (waiting ? "replace" : nil), follows: follows.take(c))
         if ok, c == .preferences, let p = CloudPreferences.decode(text: text) {
-            UserDefaults.standard.set(PrefKeyMerge.flat(.init(v: p.keys, tv: p.tv, mobile: p.mobile, times: p.times)),
-                                      forKey: Self.prefsBaselineKey)
+            let mine = CloudPreferences.decode(text: built)
+            UserDefaults.standard.set(
+                PrefKeyMerge.baseline(merged: .init(v: p.keys, tv: p.tv, mobile: p.mobile, times: p.times),
+                                      local: mine.map { .init(v: $0.keys, tv: $0.tv, mobile: $0.mobile, times: [:]) }
+                                          ?? .init(v: [:], tv: [:], mobile: [:], times: [:]),
+                                      unreadable: Self.unreadableHere),
+                forKey: Self.prefsBaselineKey)
         }
         return ok
     }
@@ -683,7 +688,8 @@ final class CloudSnapshotSync: ObservableObject {
             let ids = local.dispatcharrChannelIds ?? remote?.dispatcharrChannelIds
             if let remote, merged.v == remote.keys, merged.tv == remote.tv, merged.mobile == remote.mobile,
                merged.times == remote.times, ids == remote.dispatcharrChannelIds {
-                ud.set(PrefKeyMerge.flat(merged), forKey: Self.prefsBaselineKey)
+                ud.set(PrefKeyMerge.baseline(merged: merged, local: localState, unreadable: Self.unreadableHere),
+                       forKey: Self.prefsBaselineKey)
                 return .nothingNewer
             }
             return .write(CloudPreferences(envelope: env(local.envelope, remote?.envelope, Array(merged.times.values)),
@@ -1197,6 +1203,11 @@ final class CloudSnapshotSync: ObservableObject {
     }
 
     /// Typed wire value of a snapshot string for one schema name.
+    /// A synced value this build cannot read (an enum value a newer app added).
+    private static func unreadableHere(_ key: String, _ value: String) -> Bool {
+        !DsyncSettingsValidator.unknownEnumNames([key: typed(key, value)]).isEmpty
+    }
+
     private static func typed(_ name: String, _ v: String) -> DsyncJSON {
         switch DsyncSettingsMap.entry(name)?.kind {
         case .bool: return .bool(v.lowercased() == "true")
@@ -1225,8 +1236,12 @@ final class CloudSnapshotSync: ObservableObject {
         var lanes: [String: [String: DsyncJSON]] = [:]
         for (lane, vals) in s.settingsLanes { lanes[lane] = vals.reduce(into: [:]) { $0[$1.key] = Self.typed($1.key, $1.value) } }
         let picked = pickFromLanes(lanes, names: [], scopeOf: { DsyncLocal.scopeForName(scopes, $0) }, isTv: DsyncLocal.isTv)
-        let r = DsyncSettingsValidator.filter(picked.filter { DsyncSettingsValidator.isOwned($0.key) })
-        for e in DsyncSettingsMap.ENTRIES where r.accepted[e.name] == nil && DsyncLocal.scopeForName(scopes, e.name) != .off {
+        let owned = picked.filter { DsyncSettingsValidator.isOwned($0.key) }
+        let r = DsyncSettingsValidator.filter(owned)
+        // A value from a newer app that this build cannot read keeps this device's own
+        // setting; only a name the backup truly lacks returns to its default.
+        let unreadable = DsyncSettingsValidator.unknownEnumNames(owned)
+        for e in DsyncSettingsMap.ENTRIES where r.accepted[e.name] == nil && !unreadable.contains(e.name) && DsyncLocal.scopeForName(scopes, e.name) != .off {
             UserDefaults.standard.removeObject(forKey: e.appleKey)
         }
         DsyncLocal.applySettings(r.accepted)
