@@ -99,6 +99,17 @@ final class PlayerSession: ObservableObject {
 
     @Published private(set) var mode: Mode = .idle
 
+    /// A fullscreen player (live, catch-up, VOD in the container player) is
+    /// on screen. Catch-up and VOD leave `NowPlayingManager.playingItem`
+    /// nil, so the session mode counts too. A minimized player (the corner
+    /// mini, a Multiview sent back to the guide, Radio Mode) is not
+    /// fullscreen.
+    var isFullscreenPlayerUp: Bool {
+        let nowPlaying = NowPlayingManager.shared
+        return !nowPlaying.isMinimized
+            && (nowPlaying.playingItem != nil || mode != .idle)
+    }
+
     // MARK: - Transitions
 
     /// Transition from `.single` (or `.idle`) into `.multiview`,
