@@ -5019,5 +5019,38 @@ do {
              "retry detail: sentence already on the status line")
 }
 
+// MARK: Channel-number digit de-duplication (ChannelDigitDeduper, 2026-12-13)
+
+do {
+    func feed(_ events: [(Character, String, Double)]) -> String {
+        var d = ChannelDigitDeduper()
+        var out = ""
+        for (c, src, t) in events where d.accept(c, source: src, at: t) { out.append(c) }
+        return out
+    }
+    // jonzey231/AerioTV#125 simulator: "999" typed fast became "9".
+    expectEq(feed([("9", "keypress", 0), ("9", "keypress", 0.002), ("9", "keypress", 0.004)]), "999",
+             "digits: same path, same digit, 2 ms apart are three presses")
+    expectEq(feed([("1", "keypress", 0), ("0", "keypress", 0.01), ("0", "keypress", 0.02)]), "100",
+             "digits: 100 from one path")
+    expectEq(feed([("1", "gckeyboard", 0), ("1", "gckeyboard", 0.01), ("4", "gckeyboard", 0.02),
+                   ("4", "gckeyboard", 0.03)]), "1144", "digits: 1144 from one path")
+    // Both paths deliver every press.
+    expectEq(feed([("7", "keypress", 0), ("7", "gckeyboard", 0.003)]), "7",
+             "digits: one press seen by both paths counts once")
+    expectEq(feed([("9", "keypress", 0), ("9", "gckeyboard", 0.003), ("9", "keypress", 0.03),
+                   ("9", "gckeyboard", 0.033), ("9", "keypress", 0.06), ("9", "gckeyboard", 0.064)]), "999",
+             "digits: 999 fast, both paths, interleaved")
+    expectEq(feed([("9", "keypress", 0), ("9", "keypress", 0.02), ("9", "gckeyboard", 0.025),
+                   ("9", "gckeyboard", 0.03)]), "99", "digits: 99 fast, the second path lagging both presses")
+    expectEq(feed([("1", "gckeyboard", 0), ("1", "keypress", 0.002), ("1", "keypress", 0.03),
+                   ("1", "gckeyboard", 0.031), ("4", "keypress", 0.06), ("4", "gckeyboard", 0.061)]), "114",
+             "digits: 114, paths arriving in either order")
+    expectEq(feed([("5", "keypress", 0), ("5", "gckeyboard", 0.5)]), "55",
+             "digits: the other path past the pair window is a new press")
+    expectEq(feed([("3", "keypress", 0), ("4", "gckeyboard", 0.002)]), "34",
+             "digits: different digits never pair")
+}
+
 print(failures == 0 ? "\nALL TESTS PASSED" : "\n\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
