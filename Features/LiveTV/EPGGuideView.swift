@@ -8671,10 +8671,10 @@ struct EPGGuideView: View {
     }
 
     #if os(tvOS)
-    /// Focus the jumped-to row's programme at `time`, the cell the column
+    /// Focus the jumped-to row's program at `time`, the cell the column
     /// snap also aims at once the timeline sits there. A row scrolled in
     /// from off screen may not exist yet, so one focus write can be dropped
-    /// and focus lands on a neighbouring row. So re-assert until it sticks,
+    /// and focus lands on a neighboring row. So re-assert until it sticks,
     /// as the return-from-player refocus does, with the column snap stood
     /// down so this is the only writer. Once a write leaves focus on a cell,
     /// it retries only while focus stays there, like the column snap: a move
