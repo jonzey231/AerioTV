@@ -460,7 +460,7 @@ struct SyncSettingsView: View {
             } header: {
                 Text("iCloud").sectionHeaderStyle()
             } footer: {
-                Text("Playlists, preferences, and VOD watch progress sync across all devices signed into the same Apple ID. Credentials are stored securely in iCloud Keychain.")
+                Text("Playlists, preferences, and watch progress for movies, TV episodes, and recordings sync across all devices signed into the same Apple ID. Credentials are stored securely in iCloud Keychain.")
                     .scaledFont(.labelSmall.subtext()).foregroundColor(Color.contrastText(.textTertiary))
             }
             .listRowBackground(Color.cardBackground)
