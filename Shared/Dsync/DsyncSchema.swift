@@ -782,6 +782,47 @@ enum DsyncMerge {
         return out.values.stableSorted(by: { $0.updatedAt }, descending: true)
     }
 
+    /// Local ahead (progress and recProgress): the rows of the copy a push
+    /// would send (`out`, the progress cap of the merge with `remote`) that
+    /// `remote` lacks or holds older, by row identity `id`. Non-empty = the
+    /// key must go up even with no local change since the last push: a row
+    /// written before this device first read a non-empty server copy (watched
+    /// before the update) is otherwise never sent. A tie or a newer server row
+    /// is not ahead, and a row the cap drops from that copy (finished over 30
+    /// days ago, or below the 300 newest of local and server together) never
+    /// counts, so once the push lands the same check finds nothing.
+    private static func localAhead<R, K: Hashable>(_ out: [R], _ remote: [R], id: (R) -> K, at: (R) -> Int64) -> [R] {
+        var server: [K: Int64] = [:]
+        for r in remote { let k = id(r); server[k] = max(server[k] ?? Int64.min, at(r)) }
+        return out.filter { r in server[id(r)].map { $0 < at(r) } ?? true }
+    }
+
+    /// progress rows identity: type and Dispatcharr id ("m:12", "e:5").
+    static func progressAheadId(_ r: ProgressRow) -> String { "\(r.type):\(r.vodId)" }
+
+    /// recProgress rows identity: the Dispatcharr recording id.
+    static func recProgressAheadId(_ r: RecProgressRow) -> String { String(r.recordingId) }
+
+    /// `localAhead` for recProgress (rows keyed by recording id).
+    static func recProgressLocalAhead(_ local: [RecProgressRow], _ remote: [RecProgressRow], now: Int64) -> [RecProgressRow] {
+        localAhead(DsyncPayloads.capRecProgress(recProgress(local, remote), now: now), remote, id: { $0.recordingId }, at: { $0.updatedAt })
+    }
+
+    /// `localAhead` for progress (rows keyed by type and Dispatcharr id). `local`
+    /// is what the progress build would send: translated rows plus held rows.
+    static func progressLocalAhead(_ local: [ProgressRow], _ remote: [ProgressRow], now: Int64) -> [ProgressRow] {
+        localAhead(DsyncPayloads.capProgress(progress(local, remote), now: now), remote,
+                   id: { "\($0.type)|\($0.vodId)" }, at: { $0.updatedAt })
+    }
+
+    /// One local-ahead set as identity and updatedAt, order free. A set that
+    /// was sent and comes back still ahead (a 413 trim, or a boundary tie in
+    /// the cap, kept it off the server) has the same signature, so the
+    /// manager does not push it again in that session.
+    static func aheadSignature(_ ids: [String], _ stamps: [Int64]) -> String {
+        zip(ids, stamps).map { "\($0)@\($1)" }.sorted().joined(separator: ",")
+    }
+
     static func recents(_ local: [RecentRow], _ remote: [RecentRow]) -> [RecentRow] {
         var out = DsyncOrderedMap<Int, RecentRow>()
         for r in remote + local {

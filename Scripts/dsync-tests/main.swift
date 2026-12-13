@@ -1502,4 +1502,110 @@ do {
     eq(kept.first?.recordingId, 150, "trim keeps the newest")
 }
 
+// MARK: - Local ahead (Android LocalAheadTest; shared fixture local_ahead_cases.json)
+
+do {
+    let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("local_ahead_cases.json")
+    guard let text = try? String(contentsOf: url, encoding: .utf8), let root = DsyncJSONParser.parseObject(text),
+          let now = root["now"]?.asLong, let cases = root["cases"]?.asArray else { fatalError("missing local_ahead_cases.json") }
+    func rows(_ a: DsyncJSON?) -> DsyncObject { DsyncObject([("rows", a ?? .array([]))]) }
+    // sharedCases: the expected ahead set, and nothing ahead once the push landed.
+    eq(cases.count, 10, "shared case count")
+    for c in cases {
+        guard let o = c.asObject, let name = o["name"]?.asStr, let key = o["key"]?.asStr else { fatalError("bad case") }
+        let want = (o["ahead"]?.asArray ?? []).compactMap(\.asStr)
+        if key == "recProgress" {
+            guard let l = DsyncPayloads.decodeRecProgress(rows(o["local"])), let r = DsyncPayloads.decodeRecProgress(rows(o["remote"])) else { fatalError(name) }
+            let pushed = DsyncPayloads.decodeRecProgress(DsyncPayloads.encodeRecProgress(nil, DsyncMerge.recProgress(l, r), now: now)) ?? []
+            eq(DsyncMerge.recProgressLocalAhead(l, r, now: now).map(DsyncMerge.recProgressAheadId), want, name)
+            check(DsyncMerge.recProgressLocalAhead(l, pushed, now: now).isEmpty, "\(name): once pushed nothing is ahead")
+        } else {
+            guard let l = DsyncPayloads.decodeProgress(rows(o["local"])), let r = DsyncPayloads.decodeProgress(rows(o["remote"])) else { fatalError(name) }
+            let pushed = DsyncPayloads.decodeProgress(DsyncPayloads.encodeProgress(nil, DsyncMerge.progress(l, r), now: now)) ?? []
+            eq(DsyncMerge.progressLocalAhead(l, r, now: now).map(DsyncMerge.progressAheadId), want, name)
+            check(DsyncMerge.progressLocalAhead(l, pushed, now: now).isEmpty, "\(name): once pushed nothing is ahead")
+        }
+    }
+
+    func movie(_ id: Int, _ at: Int64, finished: Bool = false) -> ProgressRow {
+        ProgressRow(vodId: id, type: "m", position: 10, duration: 100, updatedAt: at, finished: finished,
+                    seriesId: nil, season: 0, episode: 0, title: "T\(id)")
+    }
+
+    // rowBelowTheMergedCapIsNotAhead
+    let full = (1...300).map { movie(1000 + $0, now - 100 + Int64($0 % 50)) }
+    check(DsyncMerge.progressLocalAhead([movie(1, now - 5000)], full, now: now).isEmpty, "a row below the merged cap is not ahead")
+    eq(DsyncMerge.progressLocalAhead([movie(1, now)], full, now: now).map(DsyncMerge.progressAheadId), ["m:1"], "a newer row makes the cut")
+    let rfull = (1...300).map { RecProgressRow(recordingId: 1000 + $0, position: 1, duration: 2, updatedAt: now - 100 + Int64($0 % 50), finished: false) }
+    check(DsyncMerge.recProgressLocalAhead([RecProgressRow(recordingId: 1, position: 1, duration: 2, updatedAt: now - 5000, finished: false)], rfull, now: now).isEmpty,
+          "a recording below the merged cap is not ahead")
+
+    // twoDevicesConvergeThenStayQuiet
+    var server: [ProgressRow] = []
+    var devs: [[ProgressRow]] = [
+        [movie(1, now - 100), movie(2, now - 300),
+         ProgressRow(vodId: 5, type: "e", position: 60, duration: 2700, updatedAt: now - 200, finished: false, seriesId: 77, season: 1, episode: 2, title: "S")],
+        [movie(3, now - 50), movie(2, now - 400),
+         ProgressRow(vodId: 5, type: "m", position: 1, duration: 2, updatedAt: now - 10, finished: false, seriesId: nil, season: 0, episode: 0, title: "M5")],
+    ]
+    var pushes = [0, 0]
+    for _ in 0..<4 {
+        for i in 0..<2 {
+            // The pull applies server rows newer than local (applyProgress), then checks.
+            let local = DsyncMerge.progress(devs[i], server)
+            devs[i] = local
+            if !DsyncMerge.progressLocalAhead(local, server, now: now).isEmpty {
+                server = DsyncPayloads.decodeProgress(DsyncPayloads.encodeProgress(nil, DsyncMerge.progress(local, server), now: now)) ?? []
+                pushes[i] += 1
+            }
+        }
+    }
+    eq(pushes, [1, 1], "each device pushes once, then stays quiet")
+    eq(Set(server.map(DsyncMerge.progressAheadId)), ["m:1", "m:2", "m:3", "e:5", "m:5"], "server holds the union")
+    eq(server.first { $0.vodId == 2 && $0.type == "m" }?.updatedAt, now - 300, "the newer copy of a shared row wins")
+    func key(_ r: [ProgressRow]) -> Set<String> { Set(r.map { "\(DsyncMerge.progressAheadId($0))@\($0.updatedAt)@\($0.position)" }) }
+    eq(key(devs[0]), key(server), "device A equals the server")
+    eq(key(devs[1]), key(server), "device B equals the server")
+
+    var rServer: [RecProgressRow] = []
+    var rDevs: [[RecProgressRow]] = [
+        [RecProgressRow(recordingId: 4, position: 167, duration: 3600, updatedAt: now - 600, finished: false)],
+        [RecProgressRow(recordingId: 2, position: 900, duration: 3600, updatedAt: now - 900, finished: false),
+         RecProgressRow(recordingId: 4, position: 50, duration: 3600, updatedAt: now - 700, finished: false)],
+    ]
+    var rPushes = [0, 0]
+    for _ in 0..<4 {
+        for i in 0..<2 {
+            let local = DsyncMerge.recProgress(rDevs[i], rServer)
+            rDevs[i] = local
+            if !DsyncMerge.recProgressLocalAhead(local, rServer, now: now).isEmpty {
+                rServer = DsyncPayloads.decodeRecProgress(DsyncPayloads.encodeRecProgress(nil, DsyncMerge.recProgress(local, rServer), now: now)) ?? []
+                rPushes[i] += 1
+            }
+        }
+    }
+    eq(rPushes, [1, 1], "recProgress: each device pushes once, then stays quiet")
+    eq(rServer.map(\.recordingId), [4, 2], "recProgress: server holds the union")
+    eq(rServer.first { $0.recordingId == 4 }?.position, 167, "recProgress: the newer position wins")
+
+    // signatureStopsARepeatOfATrimmedSet
+    let tl = [movie(1, now - 10), movie(2, now - 20, finished: true)]
+    let first = DsyncMerge.progressLocalAhead(tl, [], now: now)
+    let sig = DsyncMerge.aheadSignature(first.map(DsyncMerge.progressAheadId), first.map(\.updatedAt))
+    let trimmedCopy = DsyncMerge.progress(tl, []).filter { !$0.finished }
+    let again = DsyncMerge.progressLocalAhead(tl, trimmedCopy, now: now)
+    eq(again.map(DsyncMerge.progressAheadId), ["m:2"], "a trimmed row is ahead again")
+    let sig2 = DsyncMerge.aheadSignature(again.map(DsyncMerge.progressAheadId), again.map(\.updatedAt))
+    check(sig != sig2, "a different set has a different signature")
+    eq(sig2, DsyncMerge.aheadSignature(["m:2"], [now - 20]), "the same set has the same signature")
+    eq(DsyncMerge.aheadSignature(["m:1", "e:5"], [3, 4]), DsyncMerge.aheadSignature(["e:5", "m:1"], [4, 3]), "signature is order free")
+    check(DsyncMerge.aheadSignature(["m:1"], [3]) != DsyncMerge.aheadSignature(["m:1"], [4]), "signature is stamp sensitive")
+
+    // identities
+    eq(DsyncMerge.progressAheadId(movie(12, 1)), "m:12", "movie identity")
+    eq(DsyncMerge.progressAheadId(ProgressRow(vodId: 5, type: "e", position: 1, duration: 2, updatedAt: 3, finished: false,
+                                              seriesId: 77, season: 1, episode: 2, title: "S")), "e:5", "episode identity")
+    eq(DsyncMerge.recProgressAheadId(RecProgressRow(recordingId: 42, position: 1, duration: 2, updatedAt: 3, finished: false)), "42", "recording identity")
+}
+
 if failures == 0 { print("ALL TESTS PASSED") } else { exit(1) }

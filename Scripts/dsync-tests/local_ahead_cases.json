@@ -1,0 +1,12 @@
+{"now":1765600000,"cases":[
+{"name":"recProgress: server category empty, every local row is ahead","key":"recProgress","local":[[4,167,3600,1765599400,0],[2,900,3600,1765599100,0]],"remote":[],"ahead":["4","2"]},
+{"name":"recProgress: server copy lacks these recordings","key":"recProgress","local":[[4,167,3600,1765599400,0],[2,900,3600,1765599100,0]],"remote":[[9,50,3600,1765599900,0]],"ahead":["4","2"]},
+{"name":"recProgress: server row older","key":"recProgress","local":[[4,167,3600,1765599400,0]],"remote":[[4,100,3600,1765594400,0]],"ahead":["4"]},
+{"name":"recProgress: server row newer is not overwritten","key":"recProgress","local":[[4,167,3600,1765599400,0]],"remote":[[4,2400,3600,1765599940,0]],"ahead":[]},
+{"name":"recProgress: a tie is not ahead","key":"recProgress","local":[[4,167,3600,1765599400,0]],"remote":[[4,1,3600,1765599400,0]],"ahead":[]},
+{"name":"recProgress: finished over 30 days ago never counts","key":"recProgress","local":[[5,3600,3600,1760000000,1]],"remote":[],"ahead":[]},
+{"name":"progress: server category empty, movie and episode are ahead","key":"progress","local":[[12,"m",600,7200,1765599000,0,null,0,0,"Film"],[5,"e",300,2700,1765598000,0,77,1,2,"Show"]],"remote":[],"ahead":["m:12","e:5"]},
+{"name":"progress: type is part of the row identity","key":"progress","local":[[5,"m",100,7200,1765599000,0,null,0,0,"Film"]],"remote":[[5,"e",300,2700,1765599500,0,77,1,2,"Show"]],"ahead":["m:5"]},
+{"name":"progress: newer, tie, and older server rows","key":"progress","local":[[1,"m",10,100,1765590000,0,null,0,0,"A"],[2,"m",10,100,1765590000,0,null,0,0,"B"],[3,"m",10,100,1765590000,0,null,0,0,"C"]],"remote":[[1,"m",20,100,1765591000,0,null,0,0,"A"],[2,"m",20,100,1765590000,0,null,0,0,"B"],[3,"m",20,100,1765589000,0,null,0,0,"C"]],"ahead":["m:3"]},
+{"name":"progress: finished over 30 days ago never counts","key":"progress","local":[[8,"m",7200,7200,1760000000,1,null,0,0,"Old"]],"remote":[],"ahead":[]}
+]}
