@@ -31,6 +31,8 @@ struct LiveTVSettingsView: View {
     @KeyedAppStorage(LogoCorners.listKey)  private var roundedLogoCorners = LogoCorners.listDefault
     @KeyedAppStorage(LogoCorners.guideKey) private var roundedGuideCorners = LogoCorners.guideDefault
     @KeyedAppStorage(LogoCorners.guideCellsKey) private var roundedProgramCells = LogoCorners.guideCellsDefault
+    @KeyedAppStorage(LogoCorners.guideStyleKey) private var guideStyleRaw = LogoCorners.guideStyleDefault
+    @KeyedAppStorage(LogoCorners.guideColorsKey) private var guideColorsRaw = LogoCorners.guideColorsDefault
     /// Guide on-air cell "i" button: "off" (default), "current", "all".
     @AppStorage(GuideProgramInfoButton.key) private var programInfoButton = GuideProgramInfoButton.defaultValue
 
@@ -224,6 +226,32 @@ struct LiveTVSettingsView: View {
                 .onChange(of: roundedGuideCorners) { _, _ in
                     SyncManager.shared.pushPreferencesImmediate()
                 }
+                SettingsChoicePicker(
+                    "Guide Style",
+                    options: [
+                        SettingsChoice(GuideStyle.classic.rawValue, "Classic", icon: "square.grid.3x3"),
+                        SettingsChoice(GuideStyle.broadcast.rawValue, "Broadcast", icon: "rectangle.roundedtop")
+                    ],
+                    selection: $guideStyleRaw,
+                    footer: "Classic is the flat guide grid. Broadcast is a clean TV-listings look: soft rounded cells with thin gaps, and the program airing now lit a little brighter.",
+                    icon: "tv"
+                )
+                .onChange(of: guideStyleRaw) { _, newStyle in
+                    GuideStyle.adoptDefaultTheme(for: newStyle)
+                }
+                .listRowBackground(Color.cardBackground)
+                SettingsChoicePicker(
+                    "Guide Colors",
+                    options: [
+                        SettingsChoice(GuideColors.auto.rawValue, "Auto", icon: "wand.and.stars"),
+                        SettingsChoice(GuideColors.theme.rawValue, "App Theme", icon: "paintpalette"),
+                        SettingsChoice(GuideColors.studio.rawValue, "Studio", icon: "moon.stars")
+                    ],
+                    selection: $guideColorsRaw,
+                    footer: "Studio is a sleek dark palette for the guide, built from your app theme: a lifted channel column, soft cells, an accent-tinted airing program and a bright focus cell. Auto uses Studio with the Broadcast style and your app theme with Classic.",
+                    icon: "paintpalette"
+                )
+                .listRowBackground(Color.cardBackground)
                 Toggle(isOn: $roundedProgramCells) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Rounded Program Cells")
@@ -658,6 +686,30 @@ struct LiveTVSettingsView: View {
                     subtitle: "Round the channel logos in the guide.",
                     isOn: $roundedGuideCorners,
                     onChange: { _ in SyncManager.shared.pushPreferencesImmediate() }
+                )
+                SettingsChoicePicker(
+                    "Guide Style",
+                    options: [
+                        SettingsChoice(GuideStyle.classic.rawValue, "Classic", icon: "square.grid.3x3"),
+                        SettingsChoice(GuideStyle.broadcast.rawValue, "Broadcast", icon: "rectangle.roundedtop")
+                    ],
+                    selection: $guideStyleRaw,
+                    footer: "Classic is the flat guide grid. Broadcast is a clean TV-listings look: soft rounded cells with thin gaps, and the program airing now lit a little brighter.",
+                    icon: "tv"
+                )
+                .onChange(of: guideStyleRaw) { _, newStyle in
+                    GuideStyle.adoptDefaultTheme(for: newStyle)
+                }
+                SettingsChoicePicker(
+                    "Guide Colors",
+                    options: [
+                        SettingsChoice(GuideColors.auto.rawValue, "Auto", icon: "wand.and.stars"),
+                        SettingsChoice(GuideColors.theme.rawValue, "App Theme", icon: "paintpalette"),
+                        SettingsChoice(GuideColors.studio.rawValue, "Studio", icon: "moon.stars")
+                    ],
+                    selection: $guideColorsRaw,
+                    footer: "Studio is a sleek dark palette for the guide, built from your app theme: a lifted channel column, soft cells, an accent-tinted airing program and a bright focus cell. Auto uses Studio with the Broadcast style and your app theme with Classic.",
+                    icon: "paintpalette"
                 )
                 TVSettingsToggleRow(
                     icon: "square.grid.3x3",
