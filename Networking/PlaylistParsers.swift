@@ -29,6 +29,75 @@ struct M3UChannel: Identifiable {
     }
 }
 
+// BEGIN M3UAttributeScanner
+// Byte scanner for one `#EXTINF:` line. Replaces an NSRegularExpression pass that bridged every
+// line to NSString and allocated an NSTextCheckingResult plus two substrings per attribute
+// (about 4 s of the 292k-row panel parse in Scripts/m3u-parser-tests). Output is byte-for-byte the
+// regex's `([\w-]+)="([^"]*)"` result: lines whose key or comma sit next to non-ASCII text, where
+// ICU `\w` and Character grapheme rules differ from a byte scan, take the original regex path.
+enum M3UAttributeScanner {
+    private static let attrRegex = try! NSRegularExpression(pattern: #"([\w-]+)="([^"]*)""#)
+
+    static func parse(_ line: String) -> [String: String] {
+        var result: [String: String] = [:]
+        var line = line
+        var attrs: [(String, String)] = []
+        var nameRange: Range<Int>? = nil
+        var needsRegexForName = false
+        var needsRegexForAttrs = false
+        line.withUTF8 { b in
+            let n = b.count
+            // The text after the LAST comma is the display name. A comma followed by non-ASCII could
+            // fuse with a combining mark into one Character, so those lines use the Character path.
+            var k = n - 1
+            while k >= 0, b[k] != 0x2C { k -= 1 }
+            if k >= 0 {
+                if k + 1 < n, b[k + 1] >= 0x80 { needsRegexForName = true } else { nameRange = (k + 1)..<n }
+            }
+            @inline(__always) func isWord(_ c: UInt8) -> Bool {
+                (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+                    || c == 0x5F || c == 0x2D || c >= 0x80
+            }
+            var i = 0
+            while i < n {
+                if !isWord(b[i]) { i += 1; continue }
+                let ks = i
+                var high = false
+                while i < n, isWord(b[i]) { if b[i] >= 0x80 { high = true }; i += 1 }
+                guard i + 1 < n, b[i] == 0x3D, b[i + 1] == 0x22 else { continue }
+                var j = i + 2
+                while j < n, b[j] != 0x22 { j += 1 }
+                guard j < n else { continue }
+                // A key containing non-ASCII needs ICU's idea of \w; defer the whole line to the regex.
+                if high { needsRegexForAttrs = true; return }
+                attrs.append((
+                    String(decoding: UnsafeBufferPointer(rebasing: b[ks..<i]), as: UTF8.self).lowercased(),
+                    String(decoding: UnsafeBufferPointer(rebasing: b[(i + 2)..<j]), as: UTF8.self)
+                ))
+                i = j + 1
+            }
+        }
+        if needsRegexForName {
+            if let commaIndex = line.lastIndex(of: ",") {
+                result["name"] = String(line[line.index(after: commaIndex)...]).trimmingCharacters(in: .whitespaces)
+            }
+        } else if let r = nameRange {
+            let raw = line.withUTF8 { String(decoding: UnsafeBufferPointer(rebasing: $0[r]), as: UTF8.self) }
+            result["name"] = raw.trimmingCharacters(in: .whitespaces)
+        }
+        if needsRegexForAttrs {
+            let nsLine = line as NSString
+            for match in attrRegex.matches(in: line, range: NSRange(line.startIndex..., in: line)) where match.numberOfRanges == 3 {
+                result[nsLine.substring(with: match.range(at: 1)).lowercased()] = nsLine.substring(with: match.range(at: 2))
+            }
+        } else {
+            for (key, value) in attrs { result[key] = value }
+        }
+        return result
+    }
+}
+// END M3UAttributeScanner
+
 // MARK: - M3U Parser
 struct M3UParser {
 
@@ -167,28 +236,8 @@ struct M3UParser {
         return channels
     }
 
-    // Compiled once, reused for every #EXTINF line (thousands of times for large playlists).
-    private static let attrRegex = try! NSRegularExpression(pattern: #"([\w-]+)="([^"]*)""#)
-
     static func parseExtINF(_ line: String) -> [String: String] {
-        var result: [String: String] = [:]
-
-        if let commaIndex = line.lastIndex(of: ",") {
-            let name = String(line[line.index(after: commaIndex)...])
-                .trimmingCharacters(in: .whitespaces)
-            result["name"] = name
-        }
-
-        let nsLine = line as NSString
-        let matches = attrRegex.matches(in: line, range: NSRange(line.startIndex..., in: line))
-        for match in matches {
-            if match.numberOfRanges == 3 {
-                let key = nsLine.substring(with: match.range(at: 1)).lowercased()
-                let value = nsLine.substring(with: match.range(at: 2))
-                result[key] = value
-            }
-        }
-        return result
+        M3UAttributeScanner.parse(line)
     }
 
     private static let session: URLSession = {
