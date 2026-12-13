@@ -403,6 +403,7 @@ struct AppearanceSettingsView: View {
         case .lavender:   return "Purple on near-black"
         case .monochrome: return "Grayscale on near-black"
         case .light:      return "Neutral teal-gray that reads on white"
+        case .primetime:  return "Azure on charcoal (the Broadcast guide's default)"
         case .custom:     return "Your own color, with a matching accent"
         }
     }
