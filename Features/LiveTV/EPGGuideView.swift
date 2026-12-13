@@ -5305,14 +5305,23 @@ final class GuideFocusScratch {
     /// same-row change (our own snap / restore, which must not loop).
     var lastFocusedChannel: String?
     /// Stands the vertical column snap down while a programmatic jump owns
-    /// focus (Menu to the top channel), so the jump is the only writer.
+    /// focus (Menu to the top channel, a search or channel-number jump), so
+    /// the jump is the only writer.
     var verticalSnapInFlight = false
+    /// Ends a jump's stand-down of the column snap. Only the live jump
+    /// does: a cancelled one was superseded, and the newer jump owns it.
+    func endVerticalSnapIfLive() {
+        if !Task.isCancelled { verticalSnapInFlight = false }
+    }
     /// The column snap asserting focus onto the anchor-time cell, and the
     /// cell it is writing. Any other landing cancels it: the user moved on,
     /// and a retry from here would pull focus back up the grid (JCBird1012,
     /// 2026-11-05: a held or fast Down rubber-banded a row or two).
     var columnSnapTask: Task<Void, Never>?
     var columnSnapTarget: String?
+    /// The pending search or channel-number jump. A newer jump cancels it,
+    /// so two jumps never write focus at once.
+    var guideJumpTask: Task<Void, Never>?
     /// When focus last moved; the Left handler uses it to tell a real move
     /// from a press that the engine refused at the edge.
     var lastFocusChangeAt = Date.distantPast
@@ -6642,7 +6651,11 @@ struct EPGGuideView: View {
                 }
                 if scrollToTopTask != nil { debugLog("🧭 [GuideFocus] scrollToTop(epg) superseding prior jump task") }
                 scrollToTopTask?.cancel()
+                // A channel-number or search jump still re-asserting its row
+                // would pull focus back down. The newest jump wins.
+                focusScratch.guideJumpTask?.cancel()
                 scrollToTopTask = Task { @MainActor in
+                    defer { focusScratch.endVerticalSnapIfLive() }
                     guard let target else {
                         proxy.scrollTo("guide.top", anchor: .top); return
                     }
@@ -6651,11 +6664,6 @@ struct EPGGuideView: View {
                     focusScratch.columnSnapTask?.cancel()
                     focusScratch.columnSnapTask = nil
                     focusScratch.columnSnapTarget = nil
-                    defer {
-                        // A superseding jump owns the flag now; only the live
-                        // task clears it.
-                        if !Task.isCancelled { focusScratch.verticalSnapInFlight = false }
-                    }
                     for attempt in 0..<8 {
                         if Task.isCancelled { return }
                         proxy.scrollTo("guide.top", anchor: .top)
@@ -8642,23 +8650,65 @@ struct EPGGuideView: View {
         defaults.removeObject(forKey: "guideJumpChannelID")
         defaults.removeObject(forKey: "guideJumpStart")
         let start = Date(timeIntervalSince1970: startTS)
-        Task { @MainActor in
+        focusScratch.guideJumpTask?.cancel()
+        // A top-of-guide jump still re-asserting the first row would pull
+        // focus back up. The newest jump wins.
+        scrollToTopTask?.cancel()
+        scrollToTopTask = nil
+        focusScratch.guideJumpTask = Task { @MainActor in
             // Let the guide's own initial scroll-to-now settle first.
             try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
             withAnimation(.easeInOut(duration: 0.3)) {
                 proxy.scrollTo(channelID, anchor: .center)
                 let lead = pixelsPerHour * 0.25
                 horizontalOffset = min(0, max(maxHorizontalOffset, -xOffset(for: start) + lead))
             }
             #if os(tvOS)
-            guideFocusTargetChannelID = channelID
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            if let target = focusTargetProgramID(forChannel: channelID) {
-                focusedProgramID = target
-            }
+            await focusJumpedRow(channelID, at: start, proxy: proxy)
             #endif
         }
     }
+
+    #if os(tvOS)
+    /// Focus the jumped-to row's programme at `time`, the cell the column
+    /// snap also aims at once the timeline sits there. A row scrolled in
+    /// from off screen may not exist yet, so one focus write can be dropped
+    /// and focus lands on a neighbouring row. So re-assert until it sticks,
+    /// as the return-from-player refocus does, with the column snap stood
+    /// down so this is the only writer. Once a write leaves focus on a cell,
+    /// it retries only while focus stays there, like the column snap: a move
+    /// elsewhere is the user's, and is kept. Focus lost altogether (nil) is
+    /// no landing, since tvOS may then place it itself.
+    @MainActor
+    private func focusJumpedRow(_ channelID: String, at time: Date, proxy: ScrollViewProxy) async {
+        defer { focusScratch.endVerticalSnapIfLive() }
+        guideFocusTargetChannelID = channelID
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        guard !Task.isCancelled,
+              let target = programID(forChannel: channelID, containing: time)
+                ?? focusTargetProgramID(forChannel: channelID) else { return }
+        focusScratch.columnSnapTask?.cancel()
+        focusScratch.columnSnapTask = nil
+        focusScratch.columnSnapTarget = nil
+        focusScratch.verticalSnapInFlight = true
+        var firstLanding: String?
+        for attempt in 0..<8 {
+            if let firstLanding, focusedProgramID != firstLanding {
+                debugLog("🧭 [GuideFocus] guide jump stopped: focus moved on to \(focusedProgramID ?? "nil") (attempt \(attempt))")
+                return
+            }
+            proxy.scrollTo(channelID, anchor: .center)
+            focusedProgramID = target
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            if Task.isCancelled { return }
+            let landed = focusedProgramID
+            debugLog("🧭 [GuideFocus] guide jump attempt=\(attempt) set=\(target) got=\(landed ?? "nil")")
+            if landed == target { return }
+            if firstLanding == nil { firstLanding = landed }
+        }
+    }
+    #endif
 
     /// Time span the program area shows at the current horizontal offset,
     /// padded 30 min each side. Shared by the program rows and the time strip
