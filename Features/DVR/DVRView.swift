@@ -557,6 +557,12 @@ struct DVRView: View {
             // Progress bars refresh after the container player closes.
             if mode == .idle { refreshProgress() }
         }
+        // A sync applied resume points from another device (Dispatcharr Sync
+        // recProgress, or iCloud): refresh the fractions. progressByID is an
+        // input of the derived lists, so they rebuild only when a value changed.
+        .onReceive(NotificationCenter.default.publisher(for: .syncManagerDidUpdateWatchProgress)) { _ in
+            refreshProgress()
+        }
         .task {
             await reconcile()
             while !Task.isCancelled {
