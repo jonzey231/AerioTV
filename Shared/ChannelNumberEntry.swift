@@ -65,10 +65,11 @@ final class ChannelNumberEntry: ObservableObject {
     private var handlers: [Scope: Handler] = [:]
     private var commitTask: Task<Void, Never>?
     private var messageTask: Task<Void, Never>?
-    /// Same-character debounce so a press that reaches us twice (SwiftUI
-    /// `.onKeyPress` and the GameController fallback both firing) counts
-    /// once.
-    private var lastEvent: (character: Character, at: Date)?
+    /// Folds a press that reaches us twice (SwiftUI `.onKeyPress` and the
+    /// GameController fallback both firing) into one digit, by source, so
+    /// a fast repeat of the same digit still counts (see
+    /// `ChannelDigitDeduper`).
+    private var deduper = ChannelDigitDeduper()
 
     #if os(tvOS)
     private lazy var selectPressCommit = SelectPressCommitInterceptor(
@@ -115,11 +116,10 @@ final class ChannelNumberEntry: ObservableObject {
     func handle(character c: Character, source: String = "keypress") -> Bool {
         guard c.isASCII, c.isNumber, let scope = activeScope,
               !isOwnerCovered(scope) else { return false }
-        let now = Date()
-        if let last = lastEvent, last.character == c, now.timeIntervalSince(last.at) < 0.15 {
+        guard deduper.accept(c, source: source, at: ProcessInfo.processInfo.systemUptime) else {
+            debugLog("[ChannelNumber] \(source) digit=\(c) is the other path's copy of the last press, ignored")
             return true
         }
-        lastEvent = (c, now)
         messageTask?.cancel()
         message = nil
         if digits.count >= Self.maxDigits {
@@ -198,6 +198,18 @@ final class ChannelNumberEntry: ObservableObject {
         return hadSomething
     }
 
+    /// Back while digits are pending clears them and is used up, so the
+    /// screen does not also act on it; with nothing pending (a "No channel"
+    /// notice alone counts as nothing) Back works as usual. Same rule as
+    /// Android's ChannelNumberEntryState, in the guide and in the player.
+    @discardableResult
+    func cancelPendingDigits() -> Bool {
+        guard !digits.isEmpty else { return false }
+        debugLog("[ChannelNumber] Back cleared the pending digits \(digits)")
+        cancel()
+        return true
+    }
+
     private func showMessage(_ text: String) {
         messageTask?.cancel()
         message = text
@@ -241,8 +253,8 @@ final class ChannelNumberEntry: ObservableObject {
     /// input path (a remote that maps its number pad through the
     /// keyboard HID page, focus parked on a UIKit-hosted view). The
     /// GameController keyboard profile sees every connected keyboard
-    /// regardless of focus, so it rides alongside as a fallback; the
-    /// same-character debounce above folds the two deliveries into one.
+    /// regardless of focus, so it rides alongside as a fallback;
+    /// `ChannelDigitDeduper` folds the two deliveries into one.
     private var keyboardConnectObserver: NSObjectProtocol?
 
     private func startKeyboardFallback() {

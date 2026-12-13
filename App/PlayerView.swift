@@ -1640,9 +1640,12 @@ private struct PlayerRootView: View {
 
     /// Live and full-screen. The observed `nowPlayingManager` is tvOS
     /// only; the legacy iOS player has no mini-player state to gate on.
+    /// The Options panel (any page) owns the remote while it is open: its
+    /// rows take Select, and digits typed there are not a channel (Android's
+    /// Options menu and Switch Stream sheet take the keys from the player).
     private var numberEntryActive: Bool {
         #if os(tvOS)
-        return isLive && !nowPlayingManager.isMinimized
+        return isLive && !nowPlayingManager.isMinimized && !showTVOptions
         #else
         return isLive
         #endif
@@ -2260,7 +2263,7 @@ private struct PlayerRootView: View {
     ///   Chrome hidden       → reveal chrome.
     private func handleBackPress(source: String) {
         // GH #71: Menu while digits are buffered only clears the entry.
-        if ChannelNumberEntry.shared.cancel() { return }
+        if ChannelNumberEntry.shared.cancelPendingDigits() { return }
         debugLog("🎮 [PV-BACK] handleBackPress source=\(source) | showTVOptions=\(showTVOptions) showControls=\(showControls) isMinimized=\(nowPlayingManager.isMinimized) tvFocus=\(String(describing: tvFocus))")
         if showTVOptions {
             debugLog("🎮 [PV-BACK]   → branch: panel-open → close panel")
