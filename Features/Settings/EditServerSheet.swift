@@ -11,6 +11,7 @@ import SwiftData
 
 struct EditServerSheet: View {
     @Bindable var server: ServerConnection
+    @State private var guideStorage: GuideStorageSample?
     @Environment(\.dismiss) private var dismiss
     /// See SettingsView for rationale.
     @ObservedObject private var theme = ThemeManager.shared
@@ -669,13 +670,17 @@ struct EditServerSheet: View {
             Section {
                 // Choice row, not a menu (Logan 2026-10-02); labels as Android.
                 SettingsChoicePicker("Guide Days",
-                                     options: GuideDayChoices.all,
+                                     options: GuideDayChoices.options(guideStorage),
                                      selection: $server.epgRetentionDays)
                 .listRowBackground(Color.cardBackground)
+                .task {
+                    guard let container = server.modelContext?.container else { return }
+                    guideStorage = await GuideStorageSampler.sample(server: server, container: container)
+                }
             } header: {
-                Text("Guide Days").sectionHeaderStyle()
+                Text(GuideDayChoices.heading(guideStorage)).sectionHeaderStyle()
             } footer: {
-                Text("How many days of guide data to load, back and ahead. Dispatcharr only; other sources show what their guide carries.")
+                Text(GuideDayChoices.footer(guideStorage, selected: server.epgRetentionDays))
                     .scaledFont(.labelSmall.subtext())
                     .foregroundColor(Color.contrastText(.textTertiary))
             }
@@ -850,6 +855,37 @@ enum GuideDayChoices {
         // New playlists start on All (fe7ad4c), so All carries the label.
         SettingsChoice(0, "All (Default)"),
     ] }
+
+    static let footerText = "How many days of guide data to load, back and ahead. Dispatcharr only; other sources show what their guide carries."
+
+    /// The stored value as a choice: 0 is All, and so is a legacy 30.
+    static func normalized(_ stored: Int) -> Int {
+        stored <= 0 || stored >= 30 ? 0 : min(stored, 14)
+    }
+
+    /// Each choice with what it would take, and the one that suits this
+    /// device marked, once the cached guide has been read.
+    static func options(_ storage: GuideStorageSample?) -> [SettingsChoice<Int>] {
+        guard let storage else { return all }
+        let recommended = GuideStorage.recommendedGuideDays(storage)
+        return all.map { choice in
+            var title = "\(choice.title), \(GuideStorage.sizeLabel(GuideStorage.bytes(storage, days: choice.value)))"
+            if choice.value == recommended { title += ", recommended" }
+            return SettingsChoice(choice.value, title)
+        }
+    }
+
+    static func heading(_ storage: GuideStorageSample?) -> String {
+        guard let storage else { return "Guide Days" }
+        return "Guide Days, \(GuideStorage.availableLabel(storage)) available"
+    }
+
+    static func footer(_ storage: GuideStorageSample?, selected: Int) -> String {
+        guard let storage, let warning = GuideStorage.warning(storage, selected: normalized(selected)) else {
+            return footerText
+        }
+        return "\(warning)\n\n\(footerText)"
+    }
 }
 
 /// GH Android#129: per-playlist Catch-Up Time Offset choices, in minutes.

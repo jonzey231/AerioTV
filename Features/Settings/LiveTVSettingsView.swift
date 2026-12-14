@@ -126,6 +126,13 @@ struct LiveTVSettingsView: View {
             #endif
         }
         .navigationTitle("Live TV")
+        .task {
+            guard let server = ChannelStore.shared.activeServer,
+                  let container = server.modelContext?.container,
+                  let storage = await GuideStorageSampler.sample(server: server, container: container) else { return }
+            recommendedHistoryDays = GuideStorage.recommendedCatchupDays(
+                storage, guideDays: GuideDayChoices.normalized(server.epgRetentionDays))
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #else
@@ -150,11 +157,14 @@ struct LiveTVSettingsView: View {
         }
     }
 
+    @State private var recommendedHistoryDays: Int?
+
     private var catchupHistoryPicker: some View {
         SettingsChoicePicker(
             "Catch-up History",
             options: CatchupHistoryLimit.choices.map {
-                SettingsChoice($0, CatchupHistoryLimit.label($0), icon: "clock.arrow.circlepath")
+                SettingsChoice($0, CatchupHistoryLimit.label($0) + ($0 == recommendedHistoryDays ? ", recommended" : ""),
+                               icon: "clock.arrow.circlepath")
             },
             selection: $catchupHistoryDays,
             footer: "Past programs kept on this device. Older ones are removed.",

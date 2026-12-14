@@ -13,6 +13,7 @@ import SwiftData
 struct EditServerPage: View {
 
     @Bindable var server: ServerConnection
+    @State private var guideStorage: GuideStorageSample?
     @Environment(\.dismiss) private var dismiss
     /// Task #189: Channel Profile picker state (Dispatcharr only).
     @State private var channelProfiles: [DispatcharrAPI.ChannelProfileSummary] = []
@@ -459,11 +460,15 @@ struct EditServerPage: View {
                 // A choice row like Default Destination, not a segmented
                 // control (Logan 2026-10-02: the pills felt out of place);
                 // same labels as Android.
-                SettingsSection("Guide Days", style: .eyebrowCard) {
+                SettingsSection(GuideDayChoices.heading(guideStorage), style: .eyebrowCard) {
                     SettingsChoicePicker("Guide Days",
-                                         options: GuideDayChoices.all,
+                                         options: GuideDayChoices.options(guideStorage),
                                          selection: $server.epgRetentionDays,
-                                         footer: "How many days of guide data to load, back and ahead. Dispatcharr only; other sources show what their guide carries.")
+                                         footer: GuideDayChoices.footer(guideStorage, selected: server.epgRetentionDays))
+                }
+                .task {
+                    guard let container = server.modelContext?.container else { return }
+                    guideStorage = await GuideStorageSampler.sample(server: server, container: container)
                 }
 
                 // GH Android#129: catch-up request time offset
