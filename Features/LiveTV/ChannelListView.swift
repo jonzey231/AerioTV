@@ -384,7 +384,11 @@ struct ChannelListView: View {
             map: remoteStore.map,
             useGroupSidebar: remoteStore.useGroupSidebar,
             miniActive: nowPlaying.isActive && nowPlaying.isMinimized,
-            radioActive: radio.isActive
+            radioActive: radio.isActive,
+            canRecord: ChannelStore.shared.activeServer?.dispatcharrCanManageDVR ?? true,
+            canRecordLater: ChannelStore.shared.activeServer.map {
+                $0.type == .dispatcharrAPI && $0.dispatcharrCanManageDVR
+            } ?? false
         )
     }
 
@@ -1797,6 +1801,11 @@ struct ChannelListView: View {
                             && !compactChromeHidesFilterBar {
                             groupFilterBar
                                 .padding(.vertical, 10)
+                        }
+                        // Say on the guide itself how to record. tvOS says it
+                        // in the remote hint strip above.
+                        if let server = ChannelStore.shared.activeServer, server.dispatcharrCanManageDVR {
+                            RecordHelpRow(canRecordLater: server.type == .dispatcharrAPI)
                         }
                         #endif
                         EPGGuideView(
@@ -7979,3 +7988,46 @@ final class ChannelLinkInbox: ObservableObject {
             .eraseToAnyPublisher()
     }
 }
+
+#if os(iOS)
+/// iPhone / iPad guide: a "How to record" row listing every way to record,
+/// since press-and-hold is invisible otherwise. `canRecordLater` is server
+/// DVR; without it only a program that is airing now can be recorded.
+private struct RecordHelpRow: View {
+    let canRecordLater: Bool
+    @State private var showHelp = false
+
+    private var message: String {
+        let future = canRecordLater
+            ? "A future show: scroll the guide to it, press and hold it, then choose Record."
+            : "A future show: this playlist can't schedule ahead. Record it once it is on."
+        return [
+            "A show that is on now: press and hold it in the guide, then choose Record from Now. You don't need to open the channel.",
+            future,
+            "From the channel list: press and hold a channel, then choose Record from Now.",
+            "While watching: show the player controls and tap Record.",
+            "Your recordings: find, stop or delete them on the DVR tab."
+        ].joined(separator: "\n\n")
+    }
+
+    var body: some View {
+        Button { showHelp = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "record.circle").foregroundStyle(.red)
+                Text("How to record").foregroundColor(.accentPrimary)
+                Spacer(minLength: 0)
+            }
+            .scaledFont(.bodySmall)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .alert("How to record", isPresented: $showHelp) {
+            Button("Got it", role: .cancel) {}
+        } message: {
+            Text(message)
+        }
+    }
+}
+#endif

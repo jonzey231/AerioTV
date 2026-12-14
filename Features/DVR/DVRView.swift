@@ -1666,6 +1666,17 @@ struct DVRView: View {
 
     // MARK: Empty
 
+    private var emptyStateHint: String {
+        if ChannelStore.shared.activeServer?.dispatcharrCanManageDVR == false {
+            return "Your account can't schedule recordings. Ask your server administrator for DVR access."
+        }
+        #if os(tvOS)
+        return "To record, hold Select on a show in the guide or on a channel and choose Record, or use the Record button in the player."
+        #else
+        return "To record, press and hold a show in the guide or a channel and choose Record, or tap Record in the player."
+        #endif
+    }
+
     private var emptyState: some View {
         VStack(spacing: 16) {
             Image(systemName: "record.circle")
@@ -1674,7 +1685,7 @@ struct DVRView: View {
             Text("No Recordings")
                 .scaledFont(.headlineLarge)
                 .foregroundColor(.textPrimary)
-            Text("Recordings for the active playlist show up here. Schedule one from the guide.")
+            Text(emptyStateHint)
                 .scaledFont(.bodySmall.subtext())
                 .foregroundColor(Color.contrastText(.textSecondary))
                 .multilineTextAlignment(.center)
