@@ -1,7 +1,7 @@
 import Foundation
 
 var failures = 0
-func check(_ ok: Bool, _ what: String) {
+@MainActor func check(_ ok: Bool, _ what: String) {
     if ok { print("ok   \(what)") } else { failures += 1; print("FAIL \(what)") }
 }
 
@@ -9,7 +9,7 @@ func check(_ ok: Bool, _ what: String) {
 let mb: Int64 = 1024 * 1024
 let sample = GuideStorageSample(programsPerDay: 40_000, cachedPrograms: 0, freeBytes: 600 * mb,
                                 pastDaysLimit: 2, daysAheadSeen: 22, bytesPerProgram: 780, serverPastDays: 2)
-func with(_ change: (inout GuideStorageSample) -> Void) -> GuideStorageSample {
+@MainActor func with(_ change: (inout GuideStorageSample) -> Void) -> GuideStorageSample {
     var s = sample; change(&s); return s
 }
 
@@ -27,7 +27,7 @@ check(GuideStorage.recommendedGuideDays(sample) == 7, "longest that fits")
 check(GuideStorage.recommendedGuideDays(with { $0.freeBytes = 2_000 * mb }) == 0, "All when it fits")
 check(GuideStorage.recommendedGuideDays(with { $0.freeBytes = 0 }) == nil, "nothing fits")
 let long = with { $0.serverPastDays = 14; $0.freeBytes = 800 * mb }
-func longWith(_ free: Int64) -> GuideStorageSample { var s = long; s.freeBytes = free; return s }
+@MainActor func longWith(_ free: Int64) -> GuideStorageSample { var s = long; s.freeBytes = free; return s }
 check(GuideStorage.recommendedCatchupDays(long, guideDays: 7) == 0, "Guide Days already bounds the past")
 check(GuideStorage.recommendedCatchupDays(longWith(900 * mb), guideDays: 14) == 3, "history shortened to fit")
 check(GuideStorage.recommendedCatchupDays(longWith(0), guideDays: 7) == 1, "low space")
