@@ -243,7 +243,13 @@
 		A1B2C3D4E5F67890E9600010 /* EPGText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890E9600030 /* EPGText.swift */; };
 		A1B2C3D4E5F67890E9600020 /* EPGText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890E9600030 /* EPGText.swift */; };
 		B2E9D1F0000000000000BB02 /* EPGDayDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */; };
+		ED73EF940AB2C85484AF380F /* GuideStorageSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35450F2D1E21E62890A96EDD /* GuideStorageSampler.swift */; };
+		2986EC2988901270EB6E47FE /* GuideStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF8A376FD5FEC890DCE96005 /* GuideStorage.swift */; };
+		3CC0E32E307467825502BD86 /* CatchupHistoryLimit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 786DC210526756BB9597609B /* CatchupHistoryLimit.swift */; };
 		B2E9D1F0000000000000BB03 /* EPGDayDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */; };
+		6FB485D0D9551E3F9666C7E6 /* GuideStorageSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35450F2D1E21E62890A96EDD /* GuideStorageSampler.swift */; };
+		03CAAA99A7EF8DEDF27D9FC0 /* GuideStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF8A376FD5FEC890DCE96005 /* GuideStorage.swift */; };
+		FE47E8A5B8EC1D221D0923AE /* CatchupHistoryLimit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 786DC210526756BB9597609B /* CatchupHistoryLimit.swift */; };
 		B2E9D1F0000000000000BC02 /* EPGSweepStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */; };
 		B2E9D1F0000000000000BC03 /* EPGSweepStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */; };
 		A1E5E7C0000000000000AA02 /* AppSettleGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E5E7C0000000000000AA01 /* AppSettleGate.swift */; };
@@ -619,6 +625,9 @@
 		A1B2C3D4E5F67890E9600030 /* EPGText.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EPGText.swift; sourceTree = "<group>"; };
 		A1BB2C3D4E5F60789ABCDEF1 /* LiveTVSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveTVSettingsView.swift; sourceTree = "<group>"; };
 		B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EPGDayDiff.swift; sourceTree = "<group>"; };
+		35450F2D1E21E62890A96EDD /* GuideStorageSampler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GuideStorageSampler.swift; sourceTree = "<group>"; };
+		DF8A376FD5FEC890DCE96005 /* GuideStorage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GuideStorage.swift; sourceTree = "<group>"; };
+		786DC210526756BB9597609B /* CatchupHistoryLimit.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CatchupHistoryLimit.swift; sourceTree = "<group>"; };
 		B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EPGSweepStore.swift; sourceTree = "<group>"; };
 		A1E5E7C0000000000000AA01 /* AppSettleGate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppSettleGate.swift; sourceTree = "<group>"; };
 		A1ECC0FF1ED1ABF1ED1ABF11 /* Aerio.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Aerio.xcconfig; path = Config/Aerio.xcconfig; sourceTree = "<group>"; };
@@ -1285,6 +1294,9 @@
 				A1E5E7C0000000000000AA01 /* AppSettleGate.swift */,
 				B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */,
 				B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */,
+				35450F2D1E21E62890A96EDD /* GuideStorageSampler.swift */,
+				DF8A376FD5FEC890DCE96005 /* GuideStorage.swift */,
+				786DC210526756BB9597609B /* CatchupHistoryLimit.swift */,
 				A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */,
 				A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */,
 				A1B2C3D4E5F678905C1A0003 /* SkipIntervals.swift */,
@@ -1714,6 +1726,9 @@
 				A1E5E7C0000000000000AA02 /* AppSettleGate.swift in Sources */,
 				B2E9D1F0000000000000BC02 /* EPGSweepStore.swift in Sources */,
 				B2E9D1F0000000000000BB02 /* EPGDayDiff.swift in Sources */,
+				ED73EF940AB2C85484AF380F /* GuideStorageSampler.swift in Sources */,
+				2986EC2988901270EB6E47FE /* GuideStorage.swift in Sources */,
+				3CC0E32E307467825502BD86 /* CatchupHistoryLimit.swift in Sources */,
 				A1B2C3D4E5F67890CAFE0001 /* TVPressGesture.swift in Sources */,
 				A1B2C3D4E5F67890C10C0001 /* ClockFormat.swift in Sources */,
 				A1B2C3D4E5F678905C1A0001 /* SkipIntervals.swift in Sources */,
@@ -1924,6 +1939,9 @@
 				A1E5E7C0000000000000AA03 /* AppSettleGate.swift in Sources */,
 				B2E9D1F0000000000000BC03 /* EPGSweepStore.swift in Sources */,
 				B2E9D1F0000000000000BB03 /* EPGDayDiff.swift in Sources */,
+				6FB485D0D9551E3F9666C7E6 /* GuideStorageSampler.swift in Sources */,
+				03CAAA99A7EF8DEDF27D9FC0 /* GuideStorage.swift in Sources */,
+				FE47E8A5B8EC1D221D0923AE /* CatchupHistoryLimit.swift in Sources */,
 				A1B2C3D4E5F67890CAFE0002 /* TVPressGesture.swift in Sources */,
 				A1B2C3D4E5F67890C10C0002 /* ClockFormat.swift in Sources */,
 				A1B2C3D4E5F678905C1A0002 /* SkipIntervals.swift in Sources */,

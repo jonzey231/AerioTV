@@ -1556,8 +1556,9 @@ final class GuideStore: ObservableObject {
         // Cap at 30 days to match `ChannelDisplayItem.canReplay`.
         var reach: [String: Int] = [:]
         var maxDays = 0
+        let limit = CatchupHistoryLimit.stored
         for ch in channels {
-            let days = min(ch.catchupDays, 30)
+            let days = CatchupHistoryLimit.capped(channelDays: min(ch.catchupDays, 30), limitDays: limit)
             reach[ch.id] = days
             if days > maxDays { maxDays = days }
         }
@@ -1841,6 +1842,31 @@ final class GuideStore: ObservableObject {
         let trimmed = trim.dict
         let droppedPrograms = trim.dropped
         if droppedPrograms > 0 { _ = commitPrograms(trimmed, for: serverID, source: "history-bound-prune") }
+
+        // A lowered Guide Days also gives back the days beyond it. Checked on
+        // disk, not just in memory, which only ever holds the near days.
+        if let container = cachedContainer {
+            let droppedAhead: Int = await Task.detached(priority: .utility) {
+                let ctx = ModelContext(container)
+                ctx.autosaveEnabled = false
+                let beyond = #Predicate<EPGProgram> { $0.serverID == serverID && $0.startTime >= rangeEnd }
+                let count = (try? ctx.fetchCount(FetchDescriptor<EPGProgram>(predicate: beyond))) ?? 0
+                guard count > 0 else { return 0 }
+                do {
+                    try ctx.delete(model: EPGProgram.self, where: beyond)
+                    try ctx.save()
+                    return count
+                } catch {
+                    debugLog("[EPG grid window] forward prune delete failed: \(error.localizedDescription)")
+                    return 0
+                }
+            }.value
+            if droppedAhead > 0 {
+                let kept = residentPrograms.mapValues { $0.filter { $0.start < rangeEnd } }.filter { !$0.value.isEmpty }
+                _ = commitPrograms(kept, for: serverID, source: "forward-bound-prune")
+                debugLog("[EPG grid window] pruned \(droppedAhead) program(s) beyond Guide Days")
+            }
+        }
 
         if droppedPrograms > 0, let container = cachedContainer {
             await Task.detached(priority: .utility) {
