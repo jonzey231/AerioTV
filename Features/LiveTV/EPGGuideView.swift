@@ -1556,8 +1556,9 @@ final class GuideStore: ObservableObject {
         // Cap at 30 days to match `ChannelDisplayItem.canReplay`.
         var reach: [String: Int] = [:]
         var maxDays = 0
+        let limit = CatchupHistoryLimit.stored
         for ch in channels {
-            let days = min(ch.catchupDays, 30)
+            let days = CatchupHistoryLimit.capped(channelDays: min(ch.catchupDays, 30), limitDays: limit)
             reach[ch.id] = days
             if days > maxDays { maxDays = days }
         }

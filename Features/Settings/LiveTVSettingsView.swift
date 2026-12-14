@@ -31,6 +31,7 @@ struct LiveTVSettingsView: View {
     @KeyedAppStorage(LogoCorners.listKey)  private var roundedLogoCorners = LogoCorners.listDefault
     @KeyedAppStorage(LogoCorners.guideKey) private var roundedGuideCorners = LogoCorners.guideDefault
     @KeyedAppStorage(LogoCorners.guideCellsKey) private var roundedProgramCells = LogoCorners.guideCellsDefault
+    @KeyedAppStorage(CatchupHistoryLimit.key)  private var catchupHistoryDays = 0
     /// Guide on-air cell "i" button: "off" (default), "current", "all".
     @AppStorage(GuideProgramInfoButton.key) private var programInfoButton = GuideProgramInfoButton.defaultValue
 
@@ -149,6 +150,25 @@ struct LiveTVSettingsView: View {
         }
     }
 
+    private var catchupHistoryPicker: some View {
+        SettingsChoicePicker(
+            "Catch-up History",
+            options: CatchupHistoryLimit.choices.map {
+                SettingsChoice($0, CatchupHistoryLimit.label($0), icon: "clock.arrow.circlepath")
+            },
+            selection: $catchupHistoryDays,
+            footer: "Past programs kept on this device. Older ones are removed.",
+            icon: "clock.arrow.circlepath",
+            onChange: { _ in
+                Task {
+                    guard let server = ChannelStore.shared.activeServer else { return }
+                    await GuideStore.shared.pruneBeyondCatchupReach(channels: ChannelStore.shared.channels,
+                                                                    serverID: server.id.uuidString)
+                }
+            }
+        )
+    }
+
     // MARK: - iOS Body
 
     #if os(iOS)
@@ -224,6 +244,8 @@ struct LiveTVSettingsView: View {
                 .onChange(of: roundedGuideCorners) { _, _ in
                     SyncManager.shared.pushPreferencesImmediate()
                 }
+                catchupHistoryPicker
+                    .listRowBackground(Color.cardBackground)
                 Toggle(isOn: $roundedProgramCells) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Rounded Program Cells")
@@ -659,6 +681,7 @@ struct LiveTVSettingsView: View {
                     isOn: $roundedGuideCorners,
                     onChange: { _ in SyncManager.shared.pushPreferencesImmediate() }
                 )
+                catchupHistoryPicker
                 TVSettingsToggleRow(
                     icon: "square.grid.3x3",
                     iconColor: .accentPrimary,
