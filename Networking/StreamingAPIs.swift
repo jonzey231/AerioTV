@@ -3111,15 +3111,15 @@ struct DispatcharrAPI {
 
         // Try {"data": [...]} wrapper (current Dispatcharr format)
         if let dataWrapper = try? Self.jsonDecoder.decode(DispatcharrDataWrapper<DispatcharrCurrentProgram>.self, from: data) {
-            return dataWrapper.data
+            return dataWrapper.data.filter { !$0.isStandardFiller }
         }
         // Try flat array
         if let list = try? Self.jsonDecoder.decode([DispatcharrCurrentProgram].self, from: data) {
-            return list
+            return list.filter { !$0.isStandardFiller }
         }
         // Try {"results": [...]} DRF wrapper
         let wrapped = try decode(DispatcharrResultsWrapper<DispatcharrCurrentProgram>.self, from: data)
-        return wrapped.results
+        return wrapped.results.filter { !$0.isStandardFiller }
     }
 
     /// Fetches every `EPGData` row from `/api/epg/epgdata/` and
@@ -5269,6 +5269,9 @@ struct DispatcharrCurrentProgram: Decodable, Identifiable {
     /// computed property above stays for backwards compat with any
     /// caller that needs a stable identity for diffing.
     let programID: Int?
+    /// One of the placeholder blocks the server invents for a channel with no
+    /// guide (see `StandardFiller`). `getEPGGrid` drops these.
+    let isStandardFiller: Bool
     let tvgID: String?
     let channel: Int?        // Dispatcharr channel ID
     let channelName: String? // Channel display name (if returned)
@@ -5327,6 +5330,7 @@ struct DispatcharrCurrentProgram: Decodable, Identifiable {
         // nil for non-numeric ids (the detail endpoint won't accept
         // them anyway, so we just skip enrichment for those).
         programID = try? c.decode(Int.self, forKey: .programID)
+        isStandardFiller = StandardFiller.isStandard(id: try? c.decode(String.self, forKey: .programID))
         tvgID = try? c.decode(String.self, forKey: .tvgID)
         channel = try? c.decode(Int.self, forKey: .channel)
         channelName = try? c.decode(String.self, forKey: .channelName)
