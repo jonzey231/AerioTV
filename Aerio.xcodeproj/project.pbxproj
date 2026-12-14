@@ -243,7 +243,9 @@
 		A1B2C3D4E5F67890E9600010 /* EPGText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890E9600030 /* EPGText.swift */; };
 		A1B2C3D4E5F67890E9600020 /* EPGText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890E9600030 /* EPGText.swift */; };
 		B2E9D1F0000000000000BB02 /* EPGDayDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */; };
+		37BA26B3C31E44240B1E44EA /* StandardFiller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69B2FC27919EABA25DD80CB5 /* StandardFiller.swift */; };
 		B2E9D1F0000000000000BB03 /* EPGDayDiff.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */; };
+		16985E91AB5DD1D17CAF9CBD /* StandardFiller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69B2FC27919EABA25DD80CB5 /* StandardFiller.swift */; };
 		B2E9D1F0000000000000BC02 /* EPGSweepStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */; };
 		B2E9D1F0000000000000BC03 /* EPGSweepStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */; };
 		A1E5E7C0000000000000AA02 /* AppSettleGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E5E7C0000000000000AA01 /* AppSettleGate.swift */; };
@@ -619,6 +621,7 @@
 		A1B2C3D4E5F67890E9600030 /* EPGText.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EPGText.swift; sourceTree = "<group>"; };
 		A1BB2C3D4E5F60789ABCDEF1 /* LiveTVSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveTVSettingsView.swift; sourceTree = "<group>"; };
 		B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EPGDayDiff.swift; sourceTree = "<group>"; };
+		69B2FC27919EABA25DD80CB5 /* StandardFiller.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StandardFiller.swift; sourceTree = "<group>"; };
 		B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = EPGSweepStore.swift; sourceTree = "<group>"; };
 		A1E5E7C0000000000000AA01 /* AppSettleGate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppSettleGate.swift; sourceTree = "<group>"; };
 		A1ECC0FF1ED1ABF1ED1ABF11 /* Aerio.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Aerio.xcconfig; path = Config/Aerio.xcconfig; sourceTree = "<group>"; };
@@ -1285,6 +1288,7 @@
 				A1E5E7C0000000000000AA01 /* AppSettleGate.swift */,
 				B2E9D1F0000000000000BC01 /* EPGSweepStore.swift */,
 				B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */,
+				69B2FC27919EABA25DD80CB5 /* StandardFiller.swift */,
 				A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */,
 				A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */,
 				A1B2C3D4E5F678905C1A0003 /* SkipIntervals.swift */,
@@ -1714,6 +1718,7 @@
 				A1E5E7C0000000000000AA02 /* AppSettleGate.swift in Sources */,
 				B2E9D1F0000000000000BC02 /* EPGSweepStore.swift in Sources */,
 				B2E9D1F0000000000000BB02 /* EPGDayDiff.swift in Sources */,
+				37BA26B3C31E44240B1E44EA /* StandardFiller.swift in Sources */,
 				A1B2C3D4E5F67890CAFE0001 /* TVPressGesture.swift in Sources */,
 				A1B2C3D4E5F67890C10C0001 /* ClockFormat.swift in Sources */,
 				A1B2C3D4E5F678905C1A0001 /* SkipIntervals.swift in Sources */,
@@ -1924,6 +1929,7 @@
 				A1E5E7C0000000000000AA03 /* AppSettleGate.swift in Sources */,
 				B2E9D1F0000000000000BC03 /* EPGSweepStore.swift in Sources */,
 				B2E9D1F0000000000000BB03 /* EPGDayDiff.swift in Sources */,
+				16985E91AB5DD1D17CAF9CBD /* StandardFiller.swift in Sources */,
 				A1B2C3D4E5F67890CAFE0002 /* TVPressGesture.swift in Sources */,
 				A1B2C3D4E5F67890C10C0002 /* ClockFormat.swift in Sources */,
 				A1B2C3D4E5F678905C1A0002 /* SkipIntervals.swift in Sources */,
