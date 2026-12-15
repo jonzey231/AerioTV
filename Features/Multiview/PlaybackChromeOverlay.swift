@@ -419,6 +419,33 @@ struct PlaybackChromeOverlay: View {
             // Stream readout on the transport row like the tvOS band
             // (Logan 2026-10-04): pipeline bottom left, format bottom
             // right, level with the 44 pt transport buttons.
+            // Labelled Record button: the overflow menu alone left recording
+            // hard to find. It sits down here because the top row has no room
+            // left on a narrow phone.
+            if !panelMode, store.vodSoloTile == nil, store.catchupTile == nil,
+               canRecordCurrentProgram_iOS,
+               ChannelStore.shared.activeServer?.dispatcharrCanManageDVR ?? true {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        chromeState.reportInteraction()
+                        showRecordSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "record.circle").foregroundStyle(.red)
+                            Text("Record").foregroundStyle(.white)
+                        }
+                        .scaledFont(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Record what's airing on this channel")
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+            }
             if store.vodSoloTile != nil || store.catchupTile != nil {
                 VStack(spacing: 8) {
                     streamReadout_iOS(asRow: true)
