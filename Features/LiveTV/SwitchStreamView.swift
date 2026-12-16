@@ -223,6 +223,10 @@ struct SwitchStreamView: View {
     /// Reports a confirmed switch back to the container so it can persist
     /// the in-session selection across re-opens.
     var onSwitched: ((Int) -> Void)? = nil
+    /// Reports when a row is lifted for reordering (tvOS) and when it is
+    /// placed or cancelled, so a host that handles Back itself (the
+    /// multiview player) can leave that press to this sheet.
+    var onRowLiftedChange: ((Bool) -> Void)? = nil
 
     private func close() {
         if let onClose { onClose() } else { dismiss() }
@@ -497,6 +501,7 @@ struct SwitchStreamView: View {
               let index = streams.firstIndex(where: { $0.id == id }) else { return }
         let target = index + delta
         guard streams.indices.contains(target) else { return }
+        debugLog("[SwitchStream] pick-up move id=\(id) to=\(target)")
         withAnimation(.easeInOut(duration: 0.12)) {
             streams.move(fromOffsets: IndexSet(integer: index), toOffset: delta > 0 ? target + 1 : target)
         }
@@ -527,6 +532,17 @@ struct SwitchStreamView: View {
         orderBeforeLift = nil
         debugLog("[SwitchStream] pick-up cancel id=\(id) from=\(from)")
         focusedRow = "stream-\(id)"
+    }
+
+    /// A reload replaced the list under a lifted row (the server order
+    /// refetched after a failed save, or a denial on the open re-check
+    /// emptying it). If the lifted stream is gone, end the lift: every other
+    /// row is disabled while one is lifted, so nothing could take focus.
+    private func endLiftIfRowGone() {
+        guard let id = liftedStreamID, !streams.contains(where: { $0.id == id }) else { return }
+        liftedStreamID = nil
+        orderBeforeLift = nil
+        debugLog("[SwitchStream] pick-up ended, id=\(id) left the list")
     }
 
     /// The row Button's action: places a lifted row, otherwise switches.
@@ -845,14 +861,7 @@ struct SwitchStreamView: View {
                         .padding(.horizontal, 80)
                         .padding(.bottom, 40)
                     }
-                    .onMoveCommand { direction in
-                        guard liftedStreamID != nil else { return }
-                        switch direction {
-                        case .up: moveLifted(by: -1)
-                        case .down: moveLifted(by: 1)
-                        default: break
-                        }
-                    }
+                    // Up / Down while lifted come from SwitchStreamLiftedRowRemote.
                     // Keep the lifted row in view after every move.
                     .onChange(of: streams.map(\.id)) { _, _ in
                         if let id = liftedStreamID {
@@ -895,6 +904,11 @@ struct SwitchStreamView: View {
         // Menu while a row is lifted restores the order and keeps the
         // sheet open; at rest it closes.
         .onExitCommand { if liftedStreamID != nil { cancelLifted() } else { close() } }
+        // Reported from the view update, after every handler of the Back
+        // press that cancelled the lift has run, so the host still sees
+        // the row lifted for that press whichever handler runs first.
+        .onChange(of: liftedStreamID != nil) { _, lifted in onRowLiftedChange?(lifted) }
+        .onChange(of: streams.map(\.id)) { _, _ in endLiftIfRowGone() }
         .background(
             SwitchStreamSelectHoldDetector(
                 minimumPressDuration: 0.5,
@@ -906,6 +920,13 @@ struct SwitchStreamView: View {
                     // press instead.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { swallowNextSelect = false }
                 }
+            )
+            .allowsHitTesting(false)
+        )
+        .background(
+            SwitchStreamLiftedRowRemote(
+                isEnabled: liftedStreamID != nil,
+                onMove: { moveLifted(by: $0) }
             )
             .allowsHitTesting(false)
         )
@@ -1015,7 +1036,8 @@ private struct SwitchStreamRowLabel: View {
 /// SwiftUI long press on tvOS fires on release; this fires at the threshold
 /// while Select is still held, and never takes focus or cancels the press
 /// (the row Button still gets its release, which the sheet swallows).
-/// Attached only while the sheet is mounted and `isEnabled` is true.
+/// Attached only while the sheet is mounted and `isEnabled` is true, except
+/// that a hold in progress stays attached until Select is released.
 struct SwitchStreamSelectHoldDetector: UIViewRepresentable {
     var minimumPressDuration: TimeInterval
     var isEnabled: Bool
@@ -1042,28 +1064,95 @@ struct SwitchStreamSelectHoldDetector: UIViewRepresentable {
     static func dismantleUIView(_ uiView: SelectHoldHostView, coordinator: ()) { uiView.detach() }
 }
 
-final class SelectHoldHostView: UIView, UIGestureRecognizerDelegate {
-    var onBegan: (() -> Void)?
-    var onEnded: (() -> Void)?
-    var minimumPressDuration: TimeInterval = 0.5
+/// Window-level Up / Down capture (clicks and Siri Remote swipes) while a
+/// Switch Stream row is lifted. Inside the multiview player the sheet's
+/// onMoveCommand never sees the arrows.
+struct SwitchStreamLiftedRowRemote: UIViewRepresentable {
+    var isEnabled: Bool
+    let onMove: (Int) -> Void
+
+    func makeUIView(context: Context) -> LiftedRowRemoteHostView {
+        let v = LiftedRowRemoteHostView()
+        v.isUserInteractionEnabled = false
+        update(v)
+        return v
+    }
+
+    func updateUIView(_ uiView: LiftedRowRemoteHostView, context: Context) { update(uiView) }
+
+    private func update(_ v: LiftedRowRemoteHostView) {
+        v.onMove = onMove
+        v.isEnabled = isEnabled
+        v.sync()
+    }
+
+    static func dismantleUIView(_ uiView: LiftedRowRemoteHostView, coordinator: ()) { uiView.detach() }
+}
+
+/// Keeps a subclass's gesture recognizers on the window, where they see every
+/// remote press wherever focus is, while `isEnabled` is true. Removing a
+/// recognizer mid-gesture cancels it, which reports the release early, so a
+/// gesture in progress keeps them attached until it ends.
+class WindowGestureHostView: UIView, UIGestureRecognizerDelegate {
     var isEnabled = true
     private weak var attachedWindow: UIWindow?
-    private var recognizer: UILongPressGestureRecognizer?
+    private(set) var recognizers: [UIGestureRecognizer] = []
 
     override var canBecomeFocused: Bool { false }
+
+    /// The recognizers to attach, built fresh each time they are attached.
+    func makeRecognizers() -> [UIGestureRecognizer] { [] }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         sync()
     }
 
+    private var isGestureInProgress: Bool {
+        recognizers.contains { $0.state == .began || $0.state == .changed }
+    }
+
     func sync() {
-        guard isEnabled, let window else { detach(); return }
-        if let recognizer, attachedWindow === window {
-            recognizer.minimumPressDuration = minimumPressDuration
-            return
-        }
+        guard let window, isEnabled || isGestureInProgress else { detach(); return }
+        if !recognizers.isEmpty, attachedWindow === window { return }
         detach()
+        recognizers = makeRecognizers()
+        for r in recognizers {
+            r.delegate = self
+            r.addTarget(self, action: #selector(recognizerStateChanged(_:)))
+            window.addGestureRecognizer(r)
+        }
+        attachedWindow = window
+    }
+
+    func detach() {
+        for r in recognizers { attachedWindow?.removeGestureRecognizer(r) }
+        recognizers = []
+        attachedWindow = nil
+    }
+
+    /// Applies a detach that sync() deferred until the gesture was over.
+    @objc private func recognizerStateChanged(_ r: UIGestureRecognizer) {
+        guard r.state == .ended || r.state == .cancelled || r.state == .failed else { return }
+        DispatchQueue.main.async { [weak self] in self?.sync() }
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+final class SelectHoldHostView: WindowGestureHostView {
+    var onBegan: (() -> Void)?
+    var onEnded: (() -> Void)?
+    var minimumPressDuration: TimeInterval = 0.5 {
+        didSet {
+            for case let r as UILongPressGestureRecognizer in recognizers {
+                r.minimumPressDuration = minimumPressDuration
+            }
+        }
+    }
+
+    override func makeRecognizers() -> [UIGestureRecognizer] {
         let r = UILongPressGestureRecognizer(target: self, action: #selector(handle(_:)))
         r.allowedPressTypes = [NSNumber(value: UIPress.PressType.select.rawValue)]
         r.allowedTouchTypes = []
@@ -1071,16 +1160,7 @@ final class SelectHoldHostView: UIView, UIGestureRecognizerDelegate {
         r.cancelsTouchesInView = false
         r.delaysTouchesBegan = false
         r.delaysTouchesEnded = false
-        r.delegate = self
-        window.addGestureRecognizer(r)
-        recognizer = r
-        attachedWindow = window
-    }
-
-    func detach() {
-        if let recognizer { attachedWindow?.removeGestureRecognizer(recognizer) }
-        recognizer = nil
-        attachedWindow = nil
+        return [r]
     }
 
     @objc private func handle(_ r: UILongPressGestureRecognizer) {
@@ -1090,9 +1170,39 @@ final class SelectHoldHostView: UIView, UIGestureRecognizerDelegate {
         default: break
         }
     }
+}
 
-    func gestureRecognizer(_ g: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+final class LiftedRowRemoteHostView: WindowGestureHostView {
+    var onMove: ((Int) -> Void)?
+
+    override func makeRecognizers() -> [UIGestureRecognizer] {
+        [
+            pressDown(.upArrow, #selector(upPressed(_:))),
+            pressDown(.downArrow, #selector(downPressed(_:))),
+            swipe(.up, #selector(swipedUp)),
+            swipe(.down, #selector(swipedDown)),
+        ]
+    }
+
+    /// Recognizes the moment the button goes down.
+    private func pressDown(_ type: UIPress.PressType, _ action: Selector) -> UIGestureRecognizer {
+        let r = UILongPressGestureRecognizer(target: self, action: action)
+        r.allowedPressTypes = [NSNumber(value: type.rawValue)]
+        r.allowedTouchTypes = []
+        r.minimumPressDuration = 0
+        return r
+    }
+
+    private func swipe(_ direction: UISwipeGestureRecognizer.Direction, _ action: Selector) -> UIGestureRecognizer {
+        let r = UISwipeGestureRecognizer(target: self, action: action)
+        r.direction = direction
+        return r
+    }
+
+    @objc private func upPressed(_ r: UIGestureRecognizer) { if r.state == .began { onMove?(-1) } }
+    @objc private func downPressed(_ r: UIGestureRecognizer) { if r.state == .began { onMove?(1) } }
+    @objc private func swipedUp() { onMove?(-1) }
+    @objc private func swipedDown() { onMove?(1) }
 }
 
 private struct SwitchStreamRowStyle: ButtonStyle {
