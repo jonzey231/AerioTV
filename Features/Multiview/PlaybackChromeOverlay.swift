@@ -82,6 +82,7 @@ struct PlaybackChromeOverlay: View {
     /// Only wired on the iOS (overflow-menu) path; on tvOS the Options
     /// panel drives its own copy in the container.
     @Binding var showSwitchStream: Bool
+    @ObservedObject private var blackout = BlackoutCheck.shared
 
     /// iPhone Duo half folded (tabletop): the same controls laid out in the
     /// panel under the fold, always visible (no auto-hide), no scrims, and
@@ -361,7 +362,9 @@ struct PlaybackChromeOverlay: View {
                         onMenuOpen: { chromeState.reportInteractionWithGrace(30) },
                         onMenuClose: { chromeState.reportInteraction() },
                         onRadioMode: RadioModeSession.canEnterFromPlayer
-                            ? { RadioModeSession.shared.enterFromPlayer() } : nil
+                            ? { RadioModeSession.shared.enterFromPlayer() } : nil,
+                        onBlackout: blackout.canCheck(tileID: store.audioTileID)
+                            ? { BlackoutCheck.shared.request() } : nil
                     )
                 }
                 // The "+" stays while one channel plays (Logan 2026-10-11);
@@ -1126,6 +1129,8 @@ private struct iPadOverflowAdapter: View {
     var onMenuClose: (() -> Void)? = nil
     /// Radio Mode (live single channel, local playback only); nil hides it.
     var onRadioMode: (() -> Void)? = nil
+    /// "Blackout detected"; nil hides it.
+    var onBlackout: (() -> Void)? = nil
 
     var body: some View {
         PlayerOverflowMenu(
@@ -1156,6 +1161,7 @@ private struct iPadOverflowAdapter: View {
             recordAction: onRecord,
             switchStreamAction: onSwitchStream,
             radioModeAction: onRadioMode,
+            blackoutAction: onBlackout,
             onMenuOpen: onMenuOpen,
             onMenuClose: onMenuClose
         )

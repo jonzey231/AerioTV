@@ -90,6 +90,10 @@
 		2B3C4D5E6F708901ACE70010 /* NWHTTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C4D5E6F70891ACE7000 /* NWHTTPClient.swift */; };
 		2B3C4D5E6F708901ACE70011 /* HTTPRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A2B3C4D5E6F70891ACE7001 /* HTTPRouter.swift */; };
 		A1RDAP000000000000000B01 /* RedirectAuthPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1RDAP000000000000000F01 /* RedirectAuthPolicy.swift */; };
+		B1AC0000000000000000B001 /* BlackoutCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AC0000000000000000F001 /* BlackoutCheck.swift */; };
+		B1AC0000000000000000B002 /* BlackoutCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AC0000000000000000F001 /* BlackoutCheck.swift */; };
+		B1AC0000000000000000B003 /* BlackoutLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AC0000000000000000F002 /* BlackoutLogic.swift */; };
+		B1AC0000000000000000B004 /* BlackoutLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1AC0000000000000000F002 /* BlackoutLogic.swift */; };
 		A1PRLY000000000000000B01 /* PlayerRelayPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1PRLY000000000000000F01 /* PlayerRelayPolicy.swift */; };
 		A1PRLY000000000000000B03 /* PlayerRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1PRLY000000000000000F02 /* PlayerRelay.swift */; };
 		2B56157F30BF5B5840F399B1 /* DVRSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F8881E8167215B8659F5BB1 /* DVRSettingsView.swift */; };
@@ -516,6 +520,8 @@
 		1A2B3C4D5E6F70891ACE7000 /* NWHTTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NWHTTPClient.swift; sourceTree = "<group>"; };
 		1A2B3C4D5E6F70891ACE7001 /* HTTPRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPRouter.swift; sourceTree = "<group>"; };
 		A1RDAP000000000000000F01 /* RedirectAuthPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedirectAuthPolicy.swift; sourceTree = "<group>"; };
+		B1AC0000000000000000F001 /* BlackoutCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlackoutCheck.swift; sourceTree = "<group>"; };
+		B1AC0000000000000000F002 /* BlackoutLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlackoutLogic.swift; sourceTree = "<group>"; };
 		A1PRLY000000000000000F01 /* PlayerRelayPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerRelayPolicy.swift; sourceTree = "<group>"; };
 		A1PRLY000000000000000F02 /* PlayerRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerRelay.swift; sourceTree = "<group>"; };
 		1B49D3D628E066566A26EEA9 /* RecordingActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingActions.swift; sourceTree = "<group>"; };
@@ -1230,6 +1236,7 @@
 		EBE4735039B8168FF0CF3C56 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				B1AC0000000000000000F001 /* BlackoutCheck.swift */,
 				AA1234567890ABCDEF123456 /* DebugLogger.swift */,
 				AB1234567890ABCDEF123456 /* NowPlayingBridge.swift */,
 				CARPLAYSCENE000000000001 /* CarPlaySceneDelegate.swift */,
@@ -1267,6 +1274,7 @@
 		FF2BFAF9459BFB3B8F20DCC8 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				B1AC0000000000000000F002 /* BlackoutLogic.swift */,
 				C0468D189001A88A939DDF96 /* Setup */,
 				68C828711A3654526E9E9D04 /* ViewModels */,
 				A144EEEE5555EEEE5555EEEE /* AerioObjC */,
@@ -1699,6 +1707,8 @@
 				2B3C4D5E6F708901ACE70010 /* NWHTTPClient.swift in Sources */,
 				2B3C4D5E6F708901ACE70011 /* HTTPRouter.swift in Sources */,
 				A1RDAP000000000000000B01 /* RedirectAuthPolicy.swift in Sources */,
+				B1AC0000000000000000B001 /* BlackoutCheck.swift in Sources */,
+				B1AC0000000000000000B003 /* BlackoutLogic.swift in Sources */,
 				A1PRLY000000000000000B01 /* PlayerRelayPolicy.swift in Sources */,
 				A1PRLY000000000000000B03 /* PlayerRelay.swift in Sources */,
 				DA7E0A7E0000000000000101 /* DispatcharrRequestGate.swift in Sources */,
@@ -1909,6 +1919,8 @@
 				3C4D5E6F70891012ACE70020 /* NWHTTPClient.swift in Sources */,
 				3C4D5E6F70891012ACE70021 /* HTTPRouter.swift in Sources */,
 				A1RDAP000000000000000B02 /* RedirectAuthPolicy.swift in Sources */,
+				B1AC0000000000000000B002 /* BlackoutCheck.swift in Sources */,
+				B1AC0000000000000000B004 /* BlackoutLogic.swift in Sources */,
 				A1PRLY000000000000000B02 /* PlayerRelayPolicy.swift in Sources */,
 				A1PRLY000000000000000B04 /* PlayerRelay.swift in Sources */,
 				DA7E0A7E0000000000000201 /* DispatcharrRequestGate.swift in Sources */,

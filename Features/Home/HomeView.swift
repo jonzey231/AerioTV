@@ -6404,6 +6404,7 @@ struct MainTabView: View {
                         : 87
                     ZStack(alignment: .topTrailing) {
                         MultiviewContainerView()
+                            .overlay { BlackoutCheckOverlay() }
                             .frame(
                                 width: minimized ? miniW : geo.size.width,
                                 height: minimized ? miniH : geo.size.height
@@ -9151,6 +9152,7 @@ struct MainTabView: View {
                 let miniH: CGFloat = 225
                 ZStack(alignment: .topTrailing) {
                     MultiviewContainerView()
+                        .overlay { BlackoutCheckOverlay() }
                         // Audio route chip (Logan 2026-10-07): full screen only.
                         .overlay(alignment: .top) {
                             if !minimized && !mvComposite.isActive && !mvBackground.isActive && !airPlay.hostsHeadless {
@@ -9333,6 +9335,7 @@ struct MainTabView: View {
             let hidden = nowPlaying.isMinimized || foregroundPiP.hidesHost || airPlay.hostsHeadless
                 || mvComposite.isActive || mvBackground.isActive || radio.isActive
             MultiviewContainerView()
+                .overlay { BlackoutCheckOverlay() }
                 // After the user ended AirPlay, audio may still go to the
                 // receiver (Logan 2026-10-07): the chip offers the picker.
                 .overlay(alignment: .top) {
