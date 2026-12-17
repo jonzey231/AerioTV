@@ -66,9 +66,18 @@ final class BlackoutCheck: ObservableObject {
         guard tile.kind == .live,
               let server = ChannelStore.shared.activeServer,
               let pk = tile.item.dispatcharrChannelID,
-              let api = SwitchStreamFlow.makeAPI(server: server),
-              let streams = try? await api.getChannelStreams(channelID: pk),
-              !Task.isCancelled else { return }
+              let api = SwitchStreamFlow.makeAPI(server: server) else { return }
+
+        // Asked for as playback starts, when a slow or waking server can miss
+        // it. One miss must not hide the menu row for the whole channel.
+        var fetched: [DispatcharrStream]?
+        for delay in [0, 5, 15] where fetched == nil {
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled else { return }
+            fetched = try? await api.getChannelStreams(channelID: pk)
+            if fetched == nil { debugLog("[BLACKOUT] feed list request failed") }
+        }
+        guard let streams = fetched, !Task.isCancelled else { return }
         let list = streams.compactMap { s -> BlackoutFeed? in
             guard let hash = s.streamHash, !hash.isEmpty else { return nil }
             return BlackoutFeed(id: s.id, name: s.name ?? "Stream \(s.id)", hash: hash)
@@ -123,8 +132,11 @@ final class BlackoutCheck: ObservableObject {
             try? await Task.sleep(for: .milliseconds(500))
         }
         try? await Task.sleep(for: .seconds(4))
-        guard !Task.isCancelled, !busy, let sample = await sampleNow(),
-              BlackoutJudge.isStill(sample.frames) else { return }
+        guard !Task.isCancelled, !busy, let sample = await sampleNow() else { return }
+        guard BlackoutJudge.isStill(sample.frames) else {
+            debugLog("[BLACKOUT] moving picture, left alone")
+            return
+        }
         let text = await sample.readText()
         let verdict = BlackoutJudge.judge(sample.frames, noticeText: text, reference: nil)
         debugLog("[BLACKOUT] still picture: \(text?.count ?? -1) characters read, verdict \(verdict)")
