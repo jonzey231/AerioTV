@@ -993,6 +993,18 @@ final class MultiviewStore: ObservableObject {
         return true
     }
 
+    /// Blackout check: re-point a live tile in place (same id, so the tile's
+    /// streamURL onChange runs the normal flip).
+    func setLiveFeedURL(tileID: String, url: URL) -> Bool {
+        guard let idx = tiles.firstIndex(where: { $0.id == tileID }),
+              tiles[idx].kind == .live, tiles[idx].streamURL != url else { return false }
+        let tile = tiles[idx]
+        tiles[idx] = MultiviewTile(
+            id: tile.id, item: tile.item, streamURL: url,
+            headers: tile.headers, addedAt: tile.addedAt)
+        return true
+    }
+
     func switchVODVersion(_ option: VODVersionOption) {
         guard let tile = vodSoloTile,
               let idx = tiles.firstIndex(where: { $0.id == tile.id }),

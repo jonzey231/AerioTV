@@ -4023,6 +4023,8 @@ struct PlayerOverflowMenu: View, Equatable {
     nonisolated(unsafe) var switchStreamAction: (() -> Void)?
     /// Radio Mode: presence gates the row (same contract as above).
     nonisolated(unsafe) var radioModeAction: (() -> Void)? = nil
+    /// "Blackout detected": presence gates the row (same contract).
+    nonisolated(unsafe) var blackoutAction: (() -> Void)? = nil
     var onMenuOpen: (() -> Void)?
     var onMenuClose: (() -> Void)?
 
@@ -4045,6 +4047,7 @@ struct PlayerOverflowMenu: View, Equatable {
         // nil-ness so eligibility changes still re-render the menu.
         (lhs.switchStreamAction == nil) == (rhs.switchStreamAction == nil) &&
         (lhs.radioModeAction == nil) == (rhs.radioModeAction == nil) &&
+        (lhs.blackoutAction == nil) == (rhs.blackoutAction == nil) &&
         (lhs.setAudioSync == nil) == (rhs.setAudioSync == nil) &&
         lhs.versionOptions == rhs.versionOptions &&
         lhs.currentVersionOptionID == rhs.currentVersionOptionID &&
@@ -4228,6 +4231,14 @@ struct PlayerOverflowMenu: View, Equatable {
                     }
                 }
 
+                if let blackoutAction {
+                    Button {
+                        blackoutAction()
+                    } label: {
+                        Label(BlackoutCheck.menuTitle, systemImage: BlackoutCheck.menuSymbol)
+                    }
+                }
+
                 // Sleep timer (sub-menu)
                 Menu {
                     if sleepTimerEnd != nil {
@@ -4355,6 +4366,8 @@ struct TVPlayerOptionsPanel: View {
     var onSwitchStream: (() -> Void)?
     /// Radio Mode (live single channel); nil hides the row.
     var onRadioMode: (() -> Void)? = nil
+    /// "Blackout detected"; nil hides the row.
+    var onBlackout: (() -> Void)? = nil
     /// v1.8.17 VOD version switching: one pill per provider copy of the
     /// playing item (Dispatcharr Direct Connect VOD, >1 copy). Empty
     /// hides the section.
@@ -4391,6 +4404,7 @@ struct TVPlayerOptionsPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if onSwitchStream != nil { switchStreamSection }
+                if onBlackout != nil { blackoutSection }
                 if versionOptions.count > 1, onSelectVersion != nil { versionSection }
                 if !layoutOptions.isEmpty { layoutSection }
                 audioSection
@@ -4431,6 +4445,7 @@ struct TVPlayerOptionsPanel: View {
     /// on a real id so the `@FocusState` binding takes.
     private var firstFocusableID: String {
         if onSwitchStream != nil { return "switch-stream" }
+        if onBlackout != nil { return "blackout" }
         if versionOptions.count > 1, onSelectVersion != nil, let first = versionOptions.first {
             return "version-\(first.id)"
         }
@@ -4613,6 +4628,21 @@ struct TVPlayerOptionsPanel: View {
                 // the picker down with it, the "Switch Stream → blank
                 // screen / Options menu disappears" bug.
                 onSwitchStream?()
+            }
+        }
+    }
+
+    @ViewBuilder private var blackoutSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionHeader("Blackout")
+            optionPill(
+                id: "blackout",
+                text: BlackoutCheck.menuTitle,
+                systemImage: BlackoutCheck.menuSymbol,
+                isSelected: false
+            ) {
+                onDismiss?()
+                onBlackout?()
             }
         }
     }

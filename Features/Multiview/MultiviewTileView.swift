@@ -900,7 +900,11 @@ struct MultiviewTileView: View {
                         // one-way, so the grid stays pure rather than
                         // going half-mpv. Every tile re-renders mpv on the
                         // next sessionEngine change.
-                        onEngineFallback: { _ in store.downgradeToMPV() }
+                        // Except for a dead blackout-check feed: the check
+                        // moves on, and mpv would end it.
+                        onEngineFallback: { _ in
+                            if !BlackoutPin.shared.isPinned(tile.item.id) { store.downgradeToMPV() }
+                        }
                     )
                 } else {
                     MPVPlayerViewRepresentable(
@@ -1290,7 +1294,11 @@ struct MultiviewTileView: View {
                         progressStore: progressStore,
                         pipEnabled: isSoleTile,
                         isSoleTile: isSoleTile,
-                        onEngineFallback: { _ in store.downgradeToMPV() }
+                        // Except for a dead blackout-check feed: the check
+                        // moves on, and mpv would end it.
+                        onEngineFallback: { _ in
+                            if !BlackoutPin.shared.isPinned(tile.item.id) { store.downgradeToMPV() }
+                        }
                     )
                 } else {
                     MPVPlayerViewRepresentable(

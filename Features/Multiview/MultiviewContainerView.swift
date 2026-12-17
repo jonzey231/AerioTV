@@ -1810,6 +1810,8 @@ struct MultiviewContainerView: View {
                         } : nil,
                         onRadioMode: RadioModeSession.canEnterFromPlayer
                             ? { RadioModeSession.shared.enterFromPlayer() } : nil,
+                        onBlackout: BlackoutCheck.shared.canCheck(tileID: store.audioTileID)
+                            ? { BlackoutCheck.shared.request() } : nil,
                         // Issue #48: live layout picker for the current tile
                         // count. Selecting a mode persists it and the grid
                         // reflows underneath while the panel stays open.

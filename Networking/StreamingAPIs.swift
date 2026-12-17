@@ -5733,9 +5733,12 @@ struct DispatcharrStream: Decodable, Identifiable {
     let name: String?
     let m3uAccount: Int?
     let streamStats: StreamStats?
+    /// `/proxy/ts/stream/<hash>` plays this one stream (the blackout check).
+    let streamHash: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name
+        case streamHash = "stream_hash"
         case m3uAccount = "m3u_account"
         case streamStats = "stream_stats"
     }

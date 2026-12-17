@@ -6782,7 +6782,8 @@ struct AVPlayerMultiviewTile: View {
             let classicFlip = {
                 guard token == teardownToken else { return }
                 let outgoing = remuxer
-                stop(keepForceHLS: true)
+                // A single blackout-check feed is never kept live.
+                stop(allowRetain: !BlackoutPin.shared.involvesFeed(oldURL, newURL), keepForceHLS: true)
                 statusText = "Tuning..."
                 let resume = {
                     let go = {
@@ -7477,7 +7478,9 @@ struct AVPlayerMultiviewTile: View {
     /// Can this tile drive Dispatcharr's change_stream? Direct Connect,
     /// admin account, and a channel identity to key both endpoints.
     private func failoverServer() -> ServerConnection? {
-        guard dispatcharrChannelPK != nil,
+        // Pinned to one feed: change_stream would move the shared channel.
+        guard !BlackoutPin.shared.isPinned(channelID),
+              dispatcharrChannelPK != nil,
               let uuid = dispatcharrChannelUUID, !uuid.isEmpty,
               let server = ChannelStore.shared.activeServer,
               server.type == .dispatcharrAPI,
@@ -9869,6 +9872,7 @@ struct AVPlayerMultiviewTile: View {
         // by the currentMs observer below the body.
         if isLoopbackVOD { statusText = "Buffering..." }
         player = avPlayer
+        BlackoutPlayers.shared.register(tileID, avPlayer)
         // Bridge this tile's AVPlayer into the chrome's store. When this
         // tile is the audio tile, the container chrome's scrubber /
         // play-pause / track pickers / stream info now drive it (they
