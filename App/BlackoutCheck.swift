@@ -126,9 +126,9 @@ final class BlackoutCheck: ObservableObject {
         guard !Task.isCancelled, !busy, let sample = await sampleNow(),
               BlackoutJudge.isStill(sample.frames) else { return }
         let text = await sample.readText()
-        guard !Task.isCancelled, !busy,
-              case .blackout(let reason) = BlackoutJudge.judge(sample.frames, noticeText: text, reference: nil)
-        else { return }
+        let verdict = BlackoutJudge.judge(sample.frames, noticeText: text, reference: nil)
+        debugLog("[BLACKOUT] still picture: \(text?.count ?? -1) characters read, verdict \(verdict)")
+        guard !Task.isCancelled, !busy, case .blackout(let reason) = verdict else { return }
         debugLog("[BLACKOUT] auto-detected (\(reason))")
         await run(preSample: sample, auto: true)
     }
