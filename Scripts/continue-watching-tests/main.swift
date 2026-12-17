@@ -13,7 +13,7 @@ struct Row: ContinueWatchingRow {
 func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
 
 var failures = 0
-func expect(_ name: String, _ rows: [Row], _ ids: [String]) {
+@MainActor func expect(_ name: String, _ rows: [Row], _ ids: [String]) {
     let got = ContinueWatching.rows(rows).map(\.vodID)
     if got != ids {
         print("FAIL \(name): expected \(ids), got \(got)")
