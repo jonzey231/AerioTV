@@ -220,6 +220,7 @@
 		97309F3B0C6B3769882EF361 /* VODDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20C769771A1085A303FFC0F0 /* VODDetailView.swift */; };
 		98B0C60D6099DEF55810D175 /* StreamingAPIs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 693A71F4A4429F56337992E6 /* StreamingAPIs.swift */; };
 		9D874ED59E97CB1D868F596D /* VODModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5CE40DD6A5BBCBB943E551 /* VODModels.swift */; };
+		A1CWAT00000000000000B001 /* ContinueWatching.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CWAT00000000000000F001 /* ContinueWatching.swift */; };
 		9DFF004C5CB18CF95965695D /* SyncSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41CCC6D281470BA7A6B343F8 /* SyncSettingsView.swift */; };
 		9F446FE905EAF6861FF15914 /* SettingsTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2319C78BB8AC801A0932DBCE /* SettingsTextField.swift */; };
 		9F9A37C29E5E186E323737C0 /* ChannelListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C2469FCAE37105952DCC28 /* ChannelListView.swift */; };
@@ -311,6 +312,7 @@
 		B48FFF1CCE32418C749A56D5 /* DVRView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A49B182BABBBD69F564903 /* DVRView.swift */; };
 		B5AE22380A5D13659655A5CD /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00F4EE98C1564A7E3A5DD86B /* SearchView.swift */; };
 		B743C668A35FABC8A1BECB16 /* VODModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5CE40DD6A5BBCBB943E551 /* VODModels.swift */; };
+		A1CWAT00000000000000B002 /* ContinueWatching.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CWAT00000000000000F001 /* ContinueWatching.swift */; };
 		B747D3E4B7695FAF8CD9C557 /* Pods-Aerio_iOS-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 8EEF8CE5358378E2CF3F4012 /* Pods-Aerio_iOS-Info.plist */; };
 		B76CD4D353AB0D45EEF9F480 /* Typography.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11C8C5B56FBF497EF66CA96 /* Typography.swift */; };
 		B997EA931623455C8A931F29 /* ProgramInfoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7BA4153D0B047D0BF40ACEE /* ProgramInfoView.swift */; };
@@ -528,6 +530,7 @@
 		29555D1D6559100DF82F2F8A /* ContentProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ContentProvider.swift; path = TopShelfExtension/ContentProvider.swift; sourceTree = "<group>"; };
 		2AF171D5A7722CF07BDE9B48 /* Pods.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = Pods.xcodeproj; sourceTree = "<group>"; };
 		2B5CE40DD6A5BBCBB943E551 /* VODModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VODModels.swift; sourceTree = "<group>"; };
+		A1CWAT00000000000000F001 /* ContinueWatching.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinueWatching.swift; sourceTree = "<group>"; };
 		2C791BC8B23CD3EAA3E65BE1 /* AppearanceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettingsView.swift; sourceTree = "<group>"; };
 		33064DC410FCAA08C5AFD943 /* GuidePreviewBanner.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GuidePreviewBanner.swift; sourceTree = "<group>"; };
 		330BC3F1B76C2D8A16951BD9 /* Pods-Aerio_tvOS.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Aerio_tvOS.release.xcconfig"; path = "Target Support Files/Pods-Aerio_tvOS/Pods-Aerio_tvOS.release.xcconfig"; sourceTree = "<group>"; };
@@ -1022,6 +1025,7 @@
 				875B0901B53C33B024AF597F /* Models.swift */,
 				EA33B18A62A3411B6425B661 /* PlaylistModels.swift */,
 				2B5CE40DD6A5BBCBB943E551 /* VODModels.swift */,
+				A1CWAT00000000000000F001 /* ContinueWatching.swift */,
 				AA10CA7A0001000000000001 /* VODCatalogModels.swift */,
 			);
 			path = Models;
@@ -1687,6 +1691,7 @@
 				B76CD4D353AB0D45EEF9F480 /* Typography.swift in Sources */,
 				353CD0D32CB0D6B2998B1AD4 /* VODDetailView.swift in Sources */,
 				9D874ED59E97CB1D868F596D /* VODModels.swift in Sources */,
+				A1CWAT00000000000000B001 /* ContinueWatching.swift in Sources */,
 				AA10CA7A0001000000000012 /* VODCatalogStore.swift in Sources */,
 				AA10CA7A0001000000000022 /* VODSweepActivity.swift in Sources */,
 				AA10CA7A0001000000000002 /* VODCatalogModels.swift in Sources */,
@@ -1897,6 +1902,7 @@
 				6BA60E4727C61B8943535F4E /* Typography.swift in Sources */,
 				97309F3B0C6B3769882EF361 /* VODDetailView.swift in Sources */,
 				B743C668A35FABC8A1BECB16 /* VODModels.swift in Sources */,
+				A1CWAT00000000000000B002 /* ContinueWatching.swift in Sources */,
 				AA10CA7A0001000000000013 /* VODCatalogStore.swift in Sources */,
 				AA10CA7A0001000000000023 /* VODSweepActivity.swift in Sources */,
 				AA10CA7A0001000000000003 /* VODCatalogModels.swift in Sources */,
