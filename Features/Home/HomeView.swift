@@ -3724,10 +3724,7 @@ enum TopShelfDataManager {
             let isSeries = p.vodType == "series" || p.vodType == "episode" || p.seriesID != nil
             return isSeries ? server.dispatcharrCanViewSeries : server.dispatcharrCanViewVOD
         }
-        let recent = items
-            .filter { !$0.isFinished && permitted($0) }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .prefix(10)
+        let recent = ContinueWatching.rows(items.filter(permitted)).prefix(10)
 
         let vodEntries: [[String: String]] = recent.map { p in
             var entry: [String: String] = [
