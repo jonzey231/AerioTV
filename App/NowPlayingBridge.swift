@@ -297,6 +297,7 @@ final class NowPlayingBridge {
         // #43: clear the active-app signal so the relayed widget dismisses.
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        ViewingState.noteBridgePlaying(false)
         let cc = MPRemoteCommandCenter.shared()
         cc.playCommand.removeTarget(nil)
         cc.pauseCommand.removeTarget(nil)
@@ -342,6 +343,7 @@ final class NowPlayingBridge {
     /// the widget in sync with play/pause. Available iOS 13+ / tvOS 13+.
     private func setPlaybackState(_ state: MPNowPlayingPlaybackState) {
         MPNowPlayingInfoCenter.default().playbackState = state
+        ViewingState.noteBridgePlaying(state == .playing)
     }
 
     private func registerCommands(isLive: Bool) {

@@ -58,12 +58,17 @@ final class AppSettleGate {
     }
 
     /// True while any background sweep must hold still: a tune is between
-    /// press and first frame, or the app is not in the foreground.
+    /// press and first frame, the app is not in the foreground, or (on a
+    /// low-memory Apple TV, `ViewingState`) anything is playing. The VOD
+    /// sweep, the DVR refresh and the launch guide refreshes all read it.
     /// MainActor-isolated on purpose: `UIApplication.shared.applicationState`
     /// is main-thread-only, and every caller (the VOD sweep, the DVR refresh)
     /// already runs on the main actor.
     var shouldPause: Bool {
         if TuneTimeline.shared.isTuning { return true }
+        // Low-memory Apple TV: hold while anything plays, no ceiling
+        // (Android e927bd4c). The stored data stays on screen.
+        if ViewingState.heldForViewing { return true }
         #if canImport(UIKit)
         return UIApplication.shared.applicationState != .active
         #else
@@ -103,7 +108,7 @@ final class AppSettleGate {
             held += 5
         }
         if held > 0 {
-            debugLog("[SETTLE] background work held \(held)s (tune or background)")
+            debugLog("[SETTLE] background work held \(held)s (tune, background or low-memory playback)")
         }
     }
 }

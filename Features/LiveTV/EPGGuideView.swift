@@ -3213,6 +3213,7 @@ final class GuideStore: ObservableObject {
     private var backgroundSweepShouldPause: Bool {
         if TuneTimeline.shared.isTuning { return true }
         if !MultiviewStore.shared.tiles.isEmpty { return true }
+        if ViewingState.heldForViewing { return true }
         return UIApplication.shared.applicationState != .active
     }
 
