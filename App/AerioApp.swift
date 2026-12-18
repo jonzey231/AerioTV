@@ -2203,9 +2203,8 @@ struct RootView: View {
                     // Task #189: adopt the user-chosen Channel Profile so
                     // the synced lineup matches across devices.
                     local.dispatcharrSelectedProfileID = remote.dispatcharrSelectedProfileID
-                    // Catch-up: adopt the remote guide-history retention
-                    // so the replay window matches across devices.
-                    local.epgRetentionDays = remote.epgRetentionDays
+                    // Guide Days stays per device (Android 939c2f23): a
+                    // synced record never changes this device's value.
                     remote.applyPlaylistSettings(to: local)
                     // Which playlist is selected is normally a per-device
                     // choice and never synced. A replace is the exception:
@@ -2293,8 +2292,8 @@ struct RootView: View {
                 newServer.dispatcharrChannelProfileIDs = remote.dispatcharrChannelProfileIDs
                 // Task #189: inherit the user-chosen Channel Profile.
                 newServer.dispatcharrSelectedProfileID = remote.dispatcharrSelectedProfileID
-                // Catch-up: inherit the guide-history retention setting.
-                newServer.epgRetentionDays = remote.epgRetentionDays
+                // Guide Days is not synced: a new playlist starts at this
+                // device's default (All), as on Android.
                 remote.applyPlaylistSettings(to: newServer)
                 // Queue credential writes for after the merge: an old record's
                 // copy, only where the Keychain has none.

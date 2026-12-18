@@ -2064,13 +2064,10 @@ final class SyncManager: ObservableObject {
         if let selected = server.dispatcharrSelectedProfileID {
             dict["dispatcharrSelectedProfileID"] = selected
         }
-        // Catch-up: per-server guide-history retention (days). Only
-        // carried when it differs from the default 7 so the payload
-        // stays identical to today for untouched servers and older
-        // clients never see an unfamiliar key.
-        if server.epgRetentionDays != 7 {
-            dict["epgRetentionDays"] = server.epgRetentionDays
-        }
+        // Guide Days (epgRetentionDays) is NOT synced: what fits differs
+        // from one device to the next, so a choice made on one should not
+        // follow to another (Android 939c2f23). Device-setup handoff still
+        // seeds it once on a new device.
         // Per-playlist settings that a user expects to follow the playlist
         // to another device: DVR default destination, Fetch On Demand, and
         // the catch-up time offset. Older clients ignore the keys; an absent
@@ -2142,9 +2139,6 @@ final class SyncManager: ObservableObject {
             // Task #189: absent means nil = All Channels (older sender or
             // no profile chosen).
             dispatcharrSelectedProfileID: dict["dispatcharrSelectedProfileID"] as? Int,
-            // Catch-up: absent (older sender or untouched default)
-            // means 7 days of retained guide history.
-            epgRetentionDays: dict["epgRetentionDays"] as? Int ?? 7,
             defaultRecordingDestinationRaw: dict["defaultRecordingDestination"] as? String,
             vodEnabled: dict["vodEnabled"] as? Bool,
             catchupTimeOffsetMinutes: dict["catchupTimeOffsetMinutes"] as? Int,
@@ -2729,9 +2723,6 @@ struct SyncedServer: Sendable {
     /// Task #189: the USER-CHOSEN Channel Profile (Edit Playlist picker).
     /// nil = All Channels; absent from older senders deserializes to nil.
     let dispatcharrSelectedProfileID: Int?
-    /// Catch-up: per-server guide-history retention in days. Absent
-    /// in payloads from older clients; deserialize defaults it to 7.
-    let epgRetentionDays: Int
     /// Per-playlist DVR default destination, Fetch On Demand flag, and
     /// catch-up time offset (minutes). nil = absent from an older sender,
     /// so the receiving device keeps its own value.
