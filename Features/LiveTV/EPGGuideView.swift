@@ -777,6 +777,54 @@ final class GuideStore: ObservableObject {
     /// second caller per launch is visible rather than inferred.
     private var replayCount = 0
 
+    /// A cached row as the guide's value type. Called off the main actor.
+    nonisolated static func guideProgram(from ep: EPGProgram) -> GuideProgram {
+        GuideProgram(channelID: ep.channelID, title: ep.title,
+                     description: ep.programDescription,
+                     start: ep.startTime, end: ep.endTime,
+                     category: ep.category,
+                     programID: ep.programID,
+                     subTitle: ep.subTitle, season: ep.season,
+                     episode: ep.episode, isNew: ep.isNew,
+                     isLiveBroadcast: ep.isLiveBroadcast,
+                     isPremiere: ep.isPremiere, isFinale: ep.isFinale,
+                     isRepeat: ep.isRepeat,
+                     posterURL: ep.posterURL.isEmpty ? nil : ep.posterURL)
+    }
+
+    /// True while the launch guide is still being built in batches: the
+    /// guide shows "Loading more channels" in its time header.
+    @Published private(set) var loadingMoreChannels = false {
+        didSet {
+            if GuideLoadState.shared.loadingMoreChannels != loadingMoreChannels {
+                GuideLoadState.shared.loadingMoreChannels = loadingMoreChannels
+            }
+        }
+    }
+    /// Content signature right after the last launch batch, so a later batch
+    /// never replaces anything another path published in between.
+    private var launchBatchSignature: Int?
+
+    /// Publishes one early batch of the launch guide. False when something
+    /// else has published since the last batch (the batches stop there).
+    func publishLaunchBatch(_ dict: [String: [GuideProgram]], serverID: String) -> Bool {
+        if loadingMoreChannels {
+            guard residentSignature == launchBatchSignature else { return false }
+        } else {
+            guard programs.isEmpty else { return false }
+        }
+        guard commitPrograms(Self.drawableOnly(dict), for: serverID, source: "cache-batch") else { return false }
+        launchBatchSignature = residentSignature
+        loadingMoreChannels = true
+        return true
+    }
+
+    /// The full read finished (or found nothing): the guide is complete.
+    private func endLaunchBatches() {
+        launchBatchSignature = nil
+        if loadingMoreChannels { loadingMoreChannels = false }
+    }
+
     func loadFromCache(modelContext: ModelContext, channels: [ChannelDisplayItem], serverID: String) async -> Bool {
         // Completed-fetch shortcut. Match on serverID so a playlist
         // switch still forces a real read.
@@ -831,6 +879,13 @@ final class GuideStore: ObservableObject {
         let refreshMins = UserDefaults.standard.integer(forKey: "bgRefreshIntervalMins")
         let effectiveMins = refreshMins > 0 ? refreshMins : 1440 // 0 means unset → default 24h
         let stalenessThreshold = TimeInterval(effectiveMins * 60)
+        // Progressive launch guide (Android 9620c145): on a cold read with
+        // nothing on screen yet, publish the stored guide for the first 60
+        // channels in guide order, then the first 300, then (by the full read
+        // below) the rest. Never over a guide that is already showing.
+        let batchSlices: [[String]] = programs.isEmpty
+            ? GuideLaunchBatches.slices(order: ChannelStore.shared.channels.map(\.id))
+            : []
 
         // Wrap the fetch in a Task that concurrent callers can join
         // via `inFlightLoadTask`. The Task inherits @MainActor from
@@ -906,6 +961,32 @@ final class GuideStore: ObservableObject {
                     },
                     sortBy: [SortDescriptor(\.startTime)]
                 )
+                // Early batches (see `batchSlices`). Each read covers only the
+                // channels past the previous batch; the map published is
+                // cumulative. A first batch with nothing stored leaves it all
+                // to the full read.
+                var batchShown: [String: [GuideProgram]] = [:]
+                for slice in batchSlices {
+                    let ids = slice
+                    let batchDescriptor = FetchDescriptor<EPGProgram>(
+                        predicate: #Predicate<EPGProgram> {
+                            $0.serverID == serverID && ids.contains($0.channelID)
+                                && $0.endTime > windowStart && $0.startTime < windowEnd
+                        },
+                        sortBy: [SortDescriptor(\.startTime)]
+                    )
+                    let batchContext = ModelContext(container)
+                    let rows: [EPGProgram] = (try? batchContext.fetch(batchDescriptor)) ?? []
+                    for ep in rows {
+                        batchShown[ep.channelID, default: []].append(GuideStore.guideProgram(from: ep))
+                    }
+                    if batchShown.isEmpty || Task.isCancelled { break }
+                    let snapshot = GuideProgram.dedupedByID(batchShown).dict
+                    let published = await self.publishLaunchBatch(snapshot, serverID: serverID)
+                    debugLog("📺 GuideStore.loadFromCache: guide batch through \(slice.count) more channel(s), \(snapshot.count) with programs, published=\(published)")
+                    if !published { break }
+                }
+                batchShown = [:]
                 // Paged read (Apple TV, 2026-09-03): fetching 208k rows in
                 // one call materialised every managed object at once and took
                 // the process from 380 MB to 1.8 GB. Pages of 20k rows, each in
@@ -925,18 +1006,7 @@ final class GuideStore: ObservableObject {
                     }
                     if rows.isEmpty { break }
                     for ep in rows {
-                        let gp = GuideProgram(channelID: ep.channelID, title: ep.title,
-                                              description: ep.programDescription,
-                                              start: ep.startTime, end: ep.endTime,
-                                              category: ep.category,
-                                              programID: ep.programID,
-                                              subTitle: ep.subTitle, season: ep.season,
-                                              episode: ep.episode, isNew: ep.isNew,
-                                              isLiveBroadcast: ep.isLiveBroadcast,
-                                              isPremiere: ep.isPremiere, isFinale: ep.isFinale,
-                                              isRepeat: ep.isRepeat,
-                                              posterURL: ep.posterURL.isEmpty ? nil : ep.posterURL)
-                        dict[ep.channelID, default: []].append(gp)
+                        dict[ep.channelID, default: []].append(GuideStore.guideProgram(from: ep))
                         if ep.fetchedAt > newestFetch { newestFetch = ep.fetchedAt }
                     }
                     total += rows.count
@@ -967,6 +1037,7 @@ final class GuideStore: ObservableObject {
                 self.invalidateBulkGuideReuse()
                 self.resetEPGRefusalLatches(forServerKey: serverID)
             }
+            self.endLaunchBatches()
             guard let loaded = fetchResult.loaded else {
                 debugLog("📺 GuideStore.loadFromCache: no cached programs for server \(serverID)")
                 self.lastLoadFromCacheResult = (serverID: serverID, isFresh: false)
@@ -4881,6 +4952,37 @@ final class GuideStore: ObservableObject {
     }
 }
 
+// MARK: - Loading more channels note
+
+/// "Loading more channels" while the launch guide builds in batches. Sized to
+/// sit inside the time header. Observes only GuideLoadState, so the guide
+/// body does not re-render for it.
+private struct GuideLoadingMoreNote: View {
+    let height: CGFloat
+    @ObservedObject private var state = GuideLoadState.shared
+
+    var body: some View {
+        if state.loadingMoreChannels {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                    #if os(tvOS)
+                    .scaleEffect(0.6)
+                    #endif
+                Text("Loading more channels")
+                    .font(.system(size: max(10, height * 0.3)))
+                    .foregroundColor(.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxHeight: max(0, height - 6))
+            .background(Capsule().fill(Color.cardBackground))
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 // MARK: - Guide derived observation (render-scope split, 2026-10-03)
 
 /// Signposts for the guide publish path (Instruments: Points of Interest /
@@ -4898,6 +5000,10 @@ final class GuideLoadState: ObservableObject {
     @Published private(set) var isLoading = false
     /// Resident program count, refreshed only when a load ends.
     @Published private(set) var programCount = 0
+
+    /// Mirror of GuideStore.loadingMoreChannels, so only the time header's
+    /// note observes it (not the whole guide).
+    @Published var loadingMoreChannels = false
 
     func mirror(isLoading newValue: Bool, store: GuideStore) {
         if isLoading != newValue { isLoading = newValue }
@@ -8152,6 +8258,13 @@ struct EPGGuideView: View {
         .background(Color.appBackground)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.accentPrimary.opacity(0.15)).frame(height: 1)
+        }
+        // Launch guide still building in batches: a small note over the far
+        // end of the time header, where it hides no channel or program
+        // (Android f86d3dad / 1fc3a1c5).
+        .overlay(alignment: .trailing) {
+            GuideLoadingMoreNote(height: timeHeaderHeight)
+                .padding(.trailing, 8)
         }
         #if os(tvOS)
         // The whole time strip is one focus section whose only focusable is
