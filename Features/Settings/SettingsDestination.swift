@@ -34,6 +34,9 @@ enum SettingsDestination: String, Hashable, CaseIterable {
     // Device
     case appearance     = "appearance"
     case general        = "general"
+    /// Recommended Settings: suggestions for the device-local settings
+    /// (DeviceRecommendations). Right after General on every layout.
+    case recommended    = "recommended"
     case remoteControl  = "remote-control"
     case sync           = "sync"
     case syncCategories = "sync-categories"
@@ -43,6 +46,9 @@ enum SettingsDestination: String, Hashable, CaseIterable {
     /// A Child's only Settings way out (follow-up 12, Android ManageProfilesPage):
     /// an Admin or Standard PIN, then the profile list. Shown to a Child only.
     case manageProfiles = "manage-profiles"
+    /// Search Settings. A rail pane on Apple TV only; iPhone and iPad
+    /// search from a field at the top of the Settings root instead.
+    case search         = "search-settings"
 }
 
 /// Everything the Settings navigation can route to. `.category` covers the

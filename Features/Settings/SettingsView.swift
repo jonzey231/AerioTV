@@ -93,6 +93,10 @@ struct SettingsView: View {
     @State private var serverToDelete: ServerConnection? = nil
     @State private var serverToEdit: ServerConnection? = nil
     @State private var showDeleteAlert = false
+    /// Settings search (SettingsSearchIndex). iPhone and iPad: the inline
+    /// field at the top of the root and the iPad sidebar. Apple TV: the
+    /// Search Settings pane, which keeps its query while another pane shows.
+    @State private var settingsQuery = ""
     /// Recordings saved on this device from the playlist being deleted (the prompt's variant).
     @State private var deleteDeviceCount = 0
 
@@ -501,6 +505,22 @@ struct SettingsView: View {
                     // own, which still made an empty section: the gap under the
                     // large title was about twice the gap between sections
                     // (owner 2026-11-13).
+                    // MARK: - Search
+                    // Inline field above everything else; while it has text,
+                    // the results replace the root's sections. A Child's
+                    // Settings has no search (four pages, no need).
+                    if !isChild {
+                        Section {
+                            SettingsSearchField(text: $settingsQuery)
+                                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                        }
+                        .listSectionSeparator(.hidden)
+                    }
+                    if isSearchingSettings {
+                        phoneSearchResults
+                    } else {
                     // MARK: - Set up a TV banner
                     // The TV the dock card offers (one shared discovery and
                     // gating), at the top of the Settings root.
@@ -684,6 +704,16 @@ struct SettingsView: View {
                         .buttonStyle(PressableButtonStyle())
                         #endif
                         }
+                        if shows(.recommended) {
+                        NavigationLink(destination: RecommendedSettingsView()) {
+                            SettingsRow(icon: "wand.and.stars", iconColor: .accentPrimary,
+                                        title: "Recommended Settings",
+                                        subtitle: RecommendedSettingsView.rowSubtitle)
+                        }
+                        #if os(iOS)
+                        .buttonStyle(PressableButtonStyle())
+                        #endif
+                        }
                         if shows(.sync) {
                         NavigationLink(destination: SyncSettingsView()) {
                             SettingsRow(icon: "icloud.fill", iconColor: .accentPrimary,
@@ -742,6 +772,7 @@ struct SettingsView: View {
                         .listSectionSeparator(.hidden)
                         #endif
                     }
+                    } // end of the root sections (not searching)
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
@@ -818,6 +849,7 @@ struct SettingsView: View {
                 case .category(.dvr):            DVRSettingsView()
                 case .category(.appearance):     AppearanceSettingsView()
                 case .category(.general):        GeneralSettingsView()
+                case .category(.recommended):    RecommendedSettingsView()
                 case .category(.sync):           SyncSettingsView()
                 case .category(.syncCategories): SyncCategoriesSettingsView()
                 case .category(.developer):      DeveloperSettingsView()
@@ -827,9 +859,9 @@ struct SettingsView: View {
                         ServerDetailView(server: server)
                     }
                 // Playlists is the root itself; Remote Control is tvOS-only;
-                // Edit is a sheet here.
+                // Edit is a sheet here; search is the root's own field.
                 case .category(.playlists), .category(.remoteControl),
-                     .editServer:
+                     .category(.search), .editServer:
                     // Nothing should push these on iOS. If something does,
                     // log it and pop straight back rather than sit on a
                     // blank page.
@@ -857,13 +889,14 @@ struct SettingsView: View {
                 case .category(.dvr):            DVRSettingsView()
                 case .category(.appearance):     AppearanceSettingsView()
                 case .category(.general):        GeneralSettingsView()
+                case .category(.recommended):    RecommendedSettingsView()
                 case .category(.remoteControl):  RemoteControlSettingsView()
                 case .category(.sync):           SyncSettingsView()
                 case .category(.syncCategories): SyncCategoriesSettingsView()
                 case .category(.developer):      DeveloperSettingsView()
                 case .category(.about):          AboutSettingsView()
-                // Pane host; nothing pushes this.
-                case .category(.playlists):
+                // Pane hosts; nothing pushes these.
+                case .category(.playlists), .category(.search):
                     EmptyView()
                 case .editServer(let id):
                     // The route carries the server id, so editing the SAME
@@ -931,6 +964,132 @@ struct SettingsView: View {
             }
             #endif
     }
+
+    // MARK: - Settings search
+
+    /// True while the search field (iPhone, iPad) has text. Never for a Child.
+    private var isSearchingSettings: Bool {
+        !isChild && !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Results for the current query: rows this platform shows, on pages the
+    /// active profile may open. Set Up a TV is listed only where its row is.
+    private var settingsSearchResults: [SettingsSearchEntry] {
+        #if os(iOS)
+        let canSetUpTv = SetupGate.canSetUpTv(servers.first(where: \.isActive))
+        #else
+        let canSetUpTv = false
+        #endif
+        return SettingsSearchIndex.search(settingsQuery, isPageVisible: { shows($0) })
+            .filter { $0.id != Self.setUpTvSearchID || canSetUpTv }
+    }
+
+    private static let addPlaylistSearchID = SettingsSearchEntry(title: "Add Playlist", page: .playlists).id
+    private static let setUpTvSearchID = SettingsSearchEntry(title: "Set Up a TV", page: .playlists).id
+
+    #if os(iOS)
+    /// iPhone and narrow iPad: the results section that replaces the root's
+    /// sections while the field has text.
+    @ViewBuilder
+    private var phoneSearchResults: some View {
+        let results = settingsSearchResults
+        Section {
+            if results.isEmpty {
+                Text(SettingsSearchIndex.noResults(settingsQuery))
+                    .scaledFont(.bodyMedium.subtext())
+                    .foregroundColor(Color.contrastText(.textTertiary))
+                    .listRowBackground(Color.cardBackground)
+            } else {
+                ForEach(results) { entry in
+                    Button { openSearchResult(entry) } label: {
+                        SettingsSearchResultRow(entry: entry)
+                            .settingsRowHitTarget()
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .listRowBackground(Color.cardBackground)
+                }
+            }
+        } header: {
+            Text("Results")
+                .sectionHeaderStyle()
+                .id("settings.top")
+        }
+        .listSectionSeparator(.hidden)
+    }
+
+    /// iPad sidebar: the results in place of the category rows.
+    @ViewBuilder
+    private var padSearchResults: some View {
+        let results = settingsSearchResults
+        if results.isEmpty {
+            Text(SettingsSearchIndex.noResults(settingsQuery))
+                .scaledFont(.bodyMedium.subtext())
+                .foregroundColor(Color.contrastText(.textTertiary))
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+        } else {
+            ForEach(results) { entry in
+                Button { openSearchResult(entry) } label: {
+                    SettingsSearchResultRow(entry: entry, subtitleLineLimit: 1)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    /// Opens a result's page with the root's own navigation: the sidebar
+    /// selection on the iPad split, a push on the single-column list.
+    /// Add Playlist and Set Up a TV open their flows directly.
+    @MainActor
+    private func openSearchResult(_ entry: SettingsSearchEntry) {
+        debugLog("SettingsView: search result \(entry.id)")
+        if entry.id == Self.addPlaylistSearchID { showAddServer = true; return }
+        if entry.id == Self.setUpTvSearchID { showSetUpTv = true; return }
+        let dest = entry.page
+        if padSplitActive {
+            padSelection = .category(dest)
+            return
+        }
+        switch dest {
+        case .playlists:
+            // The playlists are the root's first section: leave search.
+            settingsQuery = ""
+            phonePath = NavigationPath()
+            phoneScrollToPlaylistsToken += 1
+        case .remoteControl, .search, .manageProfiles:
+            break
+        default:
+            phonePath = NavigationPath()
+            phonePath.append(SettingsRoute.category(dest))
+        }
+    }
+    #endif
+
+    #if os(tvOS)
+    /// Apple TV: a result opens its page in the rail. Sync Categories has no
+    /// rail row of its own, so it opens on top of Sync as it does from there.
+    /// Add Playlist opens its flow directly.
+    @MainActor
+    private func openTVSearchResult(_ entry: SettingsSearchEntry) {
+        debugLog("SettingsView: search result \(entry.id)")
+        if entry.id == Self.addPlaylistSearchID { showAddServer = true; return }
+        navPath = NavigationPath()
+        switch entry.page {
+        case .syncCategories:
+            tvSelection = .category(.sync)
+            navPath.append(SettingsRoute.category(.syncCategories))
+        case .search, .manageProfiles:
+            break
+        default:
+            tvSelection = .category(entry.page)
+            tvDetailFocusToken += 1
+        }
+    }
+    #endif
 
     // MARK: - Root row values
 
@@ -1106,6 +1265,17 @@ struct SettingsView: View {
                 // sidebar copy rendered the same offer twice (Android tablet
                 // shows only the dock card).
 
+                // Settings search: while the field has text the sidebar
+                // lists the results; picking one opens its page in the
+                // detail pane and the results stay for the next pick.
+                if !isChild {
+                    SettingsSearchField(text: $settingsQuery)
+                        .padding(.horizontal, 2)
+                        .padding(.bottom, 12)
+                }
+                if isSearchingSettings {
+                    padSearchResults
+                } else {
                 if !isChild {
                 padSidebarRow(.playlists, icon: "rectangle.stack.fill", iconColor: .accentPrimary,
                               title: "Playlists",
@@ -1145,6 +1315,10 @@ struct SettingsView: View {
                     padSidebarRow(.general, icon: "switch.2", iconColor: .accentPrimary,
                                   title: "General", subtitle: "Startup, refresh, network")
                 }
+                if shows(.recommended) {
+                    padSidebarRow(.recommended, icon: "wand.and.stars", iconColor: .accentPrimary,
+                                  title: "Recommended Settings", subtitle: RecommendedSettingsView.rowSubtitle)
+                }
                 if shows(.sync) {
                     padSidebarRow(.sync, icon: "icloud.fill", iconColor: .accentPrimary,
                                   title: "Sync", subtitle: syncValueLabel)
@@ -1164,6 +1338,7 @@ struct SettingsView: View {
                     padSidebarRow(.manageProfiles, icon: "person.2.badge.gearshape", iconColor: .accentPrimary,
                                   title: "Manage Profiles", subtitle: PinCopy.manageProfilesRow)
                 }
+                } // end of the sidebar rows (not searching)
             }
             .padding(.horizontal, 12)
             .padding(.top, 24)
@@ -1193,6 +1368,7 @@ struct SettingsView: View {
         case .category(.dvr):            DVRSettingsView()
         case .category(.appearance):     AppearanceSettingsView()
         case .category(.general):        GeneralSettingsView()
+        case .category(.recommended):    RecommendedSettingsView()
         case .category(.sync):           SyncSettingsView()
         case .category(.syncCategories): SyncCategoriesSettingsView()
         case .category(.developer):      DeveloperSettingsView()
@@ -1203,9 +1379,9 @@ struct SettingsView: View {
             } else {
                 Color.appBackground
             }
-        case .category(.remoteControl), .editServer:
-            // RemoteControlSettingsView is tvOS-only; the pushes never
-            // target a pane.
+        case .category(.remoteControl), .category(.search), .editServer:
+            // RemoteControlSettingsView is tvOS-only; search lives in the
+            // sidebar; the pushes never target a pane.
             Color.appBackground
         }
     }
@@ -1327,6 +1503,10 @@ struct SettingsView: View {
 
     private var allTVRailItems: [TVSettingsRailItem] {
         var items: [TVSettingsRailItem] = []
+        // Search Settings heads the rail (a Child's rail drops it, allowed()).
+        items.append(TVSettingsRailItem(
+            id: "search-settings", route: .category(.search), label: "Search Settings",
+            icon: "magnifyingglass", iconColor: .accentPrimary, subtitle: "Find any setting"))
         // Playlists is an ordinary tab: its pane lists the playlists like
         // every other category (user ruling 2026-08-04, replacing the
         // short-lived in-rail disclosure group). The subtitle surfaces
@@ -1356,6 +1536,9 @@ struct SettingsView: View {
         items.append(TVSettingsRailItem(
             id: "general", route: .category(.general), label: "General",
             icon: "switch.2", iconColor: .accentPrimary, subtitle: "Startup, refresh, network"))
+        items.append(TVSettingsRailItem(
+            id: "recommended", route: .category(.recommended), label: "Recommended Settings",
+            icon: "wand.and.stars", iconColor: .accentPrimary, subtitle: RecommendedSettingsView.rowSubtitle))
         // Remote Control (#195/#196): live now that the player executor,
         // overlays, and guide dispatch all run the map.
         items.append(TVSettingsRailItem(
@@ -1411,11 +1594,16 @@ struct SettingsView: View {
         case .category(.dvr):            DVRSettingsView()
         case .category(.appearance):     AppearanceSettingsView()
         case .category(.general):        GeneralSettingsView()
+        case .category(.recommended):    RecommendedSettingsView()
         case .category(.remoteControl):  RemoteControlSettingsView()
         case .category(.sync):           SyncSettingsView()
         case .category(.syncCategories): SyncCategoriesSettingsView()
         case .category(.developer):      DeveloperSettingsView()
         case .category(.about):          AboutSettingsView()
+        case .category(.search):
+            TVSettingsSearchPane(query: $settingsQuery,
+                                 isPageVisible: { shows($0) },
+                                 onSelect: { openTVSearchResult($0) })
         case .editServer: Color.appBackground
         }
     }
