@@ -7005,15 +7005,56 @@ struct EPGGuideView: View {
         return Color.cardBackground
     }
 
+    /// Broadcast: one corner radius for the clock, rail and program tiles
+    /// (the program cells' radius, under the same quarter-height cap).
+    private var broadcastTileRadius: CGFloat {
+        min(GuideStyle.broadcast.cellRadius ?? 0, rowHeight * LogoCorners.maxRadiusFraction)
+    }
+    /// Broadcast: the gutter between tiles side by side, kept on the trailing
+    /// edge of the rail and clock tiles (and under the clock tile).
+    private var broadcastGutter: CGFloat {
+        #if os(tvOS)
+        return cellGap
+        #else
+        return cellGap + GuideStyle.broadcast.cellGap
+        #endif
+    }
+    /// Broadcast: what a rail tile leaves at its bottom on top of the row gap,
+    /// so it lines up with the program tiles beside it.
+    private var broadcastRailBottomInset: CGFloat {
+        #if os(tvOS)
+        return 0
+        #else
+        return GuideStyle.broadcast.cellGap
+        #endif
+    }
+    /// Broadcast: a rounded rail-colored tile inset by the gutters.
+    private func broadcastTile(bottomInset: CGFloat, highlight: Color = .clear) -> some View {
+        let shape = RoundedRectangle(cornerRadius: broadcastTileRadius, style: .continuous)
+        return ZStack {
+            shape.fill(guideRailBackground)
+            shape.fill(highlight)
+        }
+        .padding(.trailing, broadcastGutter)
+        .padding(.bottom, bottomInset)
+    }
+
     private func guideRow(for channel: ChannelDisplayItem, screenWidth: CGFloat, focusTargetID: String? = nil) -> some View {
         HStack(spacing: 0) {
             // Left: fixed-width channel column. Standalone UIView;
             // no overlap with program cells.
             channelCell(for: channel)
                 .frame(width: channelColumnWidth, height: rowHeight)
-                .background(guideRailBackground)
+                // Broadcast: a rounded tile with the program tiles' radius and
+                // gutter, instead of a full-bleed column with an edge rule.
+                .background(guideIsBroadcast ? Color.clear : guideRailBackground)
+                .background {
+                    if guideIsBroadcast { broadcastTile(bottomInset: broadcastRailBottomInset) }
+                }
                 .overlay(alignment: .trailing) {
-                    Rectangle().fill(Color.accentPrimary.opacity(0.2)).frame(width: 1)
+                    if !guideIsBroadcast {
+                        Rectangle().fill(Color.accentPrimary.opacity(0.2)).frame(width: 1)
+                    }
                 }
                 #if os(iOS)
                 .modifier(ChannelColumnDrawerDrag(onChanged: onChannelColumnDragChanged,
@@ -8081,8 +8122,19 @@ struct EPGGuideView: View {
     @ViewBuilder
     private func guideTimeHeader(geoWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
-            Color.cardBackground
+            (guideIsBroadcast ? Color.clear : Color.cardBackground)
                 .frame(width: channelColumnWidth, height: timeHeaderHeight)
+                // Broadcast: the clock is a rounded tile like the rail below.
+                .background {
+                    if guideIsBroadcast {
+                        #if os(tvOS)
+                        broadcastTile(bottomInset: broadcastGutter,
+                                      highlight: clockFocused ? Color.accentPrimary.opacity(0.22) : .clear)
+                        #else
+                        broadcastTile(bottomInset: broadcastGutter)
+                        #endif
+                    }
+                }
                 // Coolwolf (Discord): show the current time in the
                 // guide. Top-left corner cell (the mini-player sits
                 // top-right), refreshes each minute, and uses the
@@ -8114,12 +8166,15 @@ struct EPGGuideView: View {
                 // above it), the focus fill ran up through the inset to the
                 // top of the screen at the column's width (TestFlight 1.8.42
                 // photo, 2026-10-12). Confine it to the clock cell.
-                .background(clockFocused ? Color.accentPrimary.opacity(0.22) : Color.clear,
+                .background(clockFocused && !guideIsBroadcast ? Color.accentPrimary.opacity(0.22) : Color.clear,
                             ignoresSafeAreaEdges: [])
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: guideIsBroadcast ? max(0, broadcastTileRadius - 3) : 8,
+                                     style: .continuous)
                         .stroke(Color.accentPrimary, lineWidth: clockFocused ? 3 : 0)
                         .padding(3)
+                        .padding(.trailing, guideIsBroadcast ? broadcastGutter : 0)
+                        .padding(.bottom, guideIsBroadcast ? broadcastGutter : 0)
                 )
                 .animation(.easeInOut(duration: 0.12), value: clockFocused)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
@@ -8167,7 +8222,9 @@ struct EPGGuideView: View {
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    Rectangle().fill(Color.accentPrimary.opacity(0.2)).frame(width: 1)
+                    if !guideIsBroadcast {
+                        Rectangle().fill(Color.accentPrimary.opacity(0.2)).frame(width: 1)
+                    }
                 }
                 .zIndex(1)
 
@@ -8327,7 +8384,8 @@ struct EPGGuideView: View {
                 GuideEmptyRowButton(
                     label: emptyRowLabel(for: channel),
                     width: max(1, visibleProgramWidth), rowHeight: rowHeight,
-                    channelID: channel.id, focusedRow: $focusedEmptyRowChannelID
+                    channelID: channel.id, focusedRow: $focusedEmptyRowChannelID,
+                    cornerRadius: guideIsBroadcast ? broadcastTileRadius : 0
                 ) { onSelectChannel(channel) }
                 .modifier(GuideHOffsetModifier(scroll: hScroll, sign: -1))
                 #else
@@ -10651,6 +10709,8 @@ private struct GuideEmptyRowButton: View {
     /// Lets a guide jump focus this row (`focusedEmptyRowChannelID`).
     let channelID: String
     var focusedRow: FocusState<String?>.Binding
+    /// Broadcast rounds the placeholder like the program tiles; 0 is square.
+    var cornerRadius: CGFloat = 0
     let action: () -> Void
     @FocusState private var isFocused: Bool
 
@@ -10660,7 +10720,8 @@ private struct GuideEmptyRowButton: View {
                 .scaledFont(.system(size: 24, weight: .medium))
                 .foregroundColor(isFocused ? .white : Color.contrastText(.textTertiary))
                 .frame(width: width, height: rowHeight, alignment: .center)
-                .background(isFocused ? Color.white.opacity(0.25) : Color.white.opacity(0.05))
+                .background(isFocused ? Color.white.opacity(0.25) : Color.white.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .buttonStyle(GuideButtonStyle())
         .focused($isFocused)
