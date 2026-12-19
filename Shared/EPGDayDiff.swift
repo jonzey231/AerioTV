@@ -82,6 +82,15 @@ enum EPGDayDiff {
     ///   - cached: the cached rows overlapping the same day.
     ///   - inScope: channels this sweep may write; nil means every channel.
     ///   - now: removals never reach back before this instant.
+    /// False when `compute` could not write or delete anything, because
+    /// removals only reach channels that have a usable fetched row. The cached
+    /// day then need not be read at all (Android 72da027b).
+    static func hasCandidates(fetched: [EPGDiffRow], inScope: ((String) -> Bool)?) -> Bool {
+        fetched.contains { f in
+            f.end.timeIntervalSince(f.start) >= minDrawable && (inScope?(f.channelID) ?? true)
+        }
+    }
+
     static func compute(fetched: [EPGDiffRow],
                         cached: [EPGDiffRow],
                         inScope: ((String) -> Bool)?,

@@ -3325,8 +3325,10 @@ final class GuideStore: ObservableObject {
             // removals, and changes (EPGDayDiff), off the main actor.
             let now = Date()
             let tFetch = Date()
-            let dayResult = await EPGCacheWriteGate.shared.run("swept day") {
-              await Task.detached(priority: .background) { () -> (EPGSweepStore.DayOutcome?, [String: [GuideProgram]]) in
+            // Bridge and scope the day off the main actor first: a day with no
+            // usable in-scope row cannot change the cache, so it skips the
+            // write gate and the cached read (Android 72da027b).
+            let prepared = await Task.detached(priority: .background) { () -> (rows: [EPGDiffRow], scoped: [String: [GuideProgram]], hasCandidates: Bool) in
                 let fresh = GuideStore.mergeGridPrograms(fetched, into: [:],
                                                          tvgIDToChannelIDs: maps.tvgIDToChannelIDs,
                                                          intIDToChannelID: maps.intIDToChannelID,
@@ -3353,11 +3355,24 @@ final class GuideStore: ObservableObject {
                                                category: gp.category, programID: gp.programID))
                     }
                 }
-                let outcome = EPGSweepStore.applyDay(container: container, serverID: serverID,
-                                                     fetched: rows, day: day, dayEnd: dayEnd,
-                                                     inScope: inScope, now: now)
-                return (outcome, scoped)
-              }.value
+                return (rows, scoped, EPGDayDiff.hasCandidates(fetched: rows, inScope: inScope))
+            }.value
+            let dayResult: (EPGSweepStore.DayOutcome?, [String: [GuideProgram]])
+            if !prepared.hasCandidates {
+                dayResult = (EPGSweepStore.DayOutcome(fetchedInScope: 0, unchanged: 0, added: 0, changed: 0,
+                                                      removed: 0, writes: 0, idOnly: 0, diffMs: 0), [:])
+            } else {
+                let rows = prepared.rows
+                let scoped = prepared.scoped
+                dayResult = await EPGCacheWriteGate.shared.run("swept day") {
+                    await Task.detached(priority: .background) { () -> (EPGSweepStore.DayOutcome?, [String: [GuideProgram]]) in
+                        let inScope: ((String) -> Bool)? = scope.map { ids in { ids.contains($0) } }
+                        let outcome = EPGSweepStore.applyDay(container: container, serverID: serverID,
+                                                             fetched: rows, day: day, dayEnd: dayEnd,
+                                                             inScope: inScope, now: now)
+                        return (outcome, scoped)
+                    }.value
+                }
             }
             guard let outcome = dayResult.0 else { break }
             let dayMs = Int(Date().timeIntervalSince(t0Day) * 1000)

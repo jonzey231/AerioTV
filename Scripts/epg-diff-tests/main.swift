@@ -144,6 +144,19 @@ do {
     check(partial.writes == 0, "partial snapshot keeps other channels")
 }
 
+// a day with nothing usable cannot change the cache, so it is not read
+do {
+    let cached = [row("r1", "a", 0, 2, "News")]
+    let fetched = [row(nil, "other", 0, 2, "Stray")]
+    let onlyA: (String) -> Bool = { $0 == "a" }
+    check(!EPGDayDiff.hasCandidates(fetched: fetched, inScope: onlyA), "out of scope: no candidates")
+    check(!EPGDayDiff.hasCandidates(fetched: [], inScope: nil), "empty: no candidates")
+    check(!EPGDayDiff.hasCandidates(fetched: [row(nil, "a", 0, 0.001, "Sliver")], inScope: nil), "sliver: no candidates")
+    check(EPGDayDiff.hasCandidates(fetched: fetched, inScope: nil), "in scope: candidates")
+    let d = EPGDayDiff.compute(fetched: fetched, cached: cached, inScope: onlyA, now: now)
+    check(d.writes == 0 && d.remapped == 0, "no candidates, no writes")
+}
+
 print("\(passed) checks passed, \(failures) failed")
 if failures > 0 { exit(1) }
 print("ALL TESTS PASSED")
