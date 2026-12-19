@@ -2486,6 +2486,7 @@ final class TMDBArtCache: ObservableObject {
             var seen = Set<String>()
             var afterID: Int64 = 0
             var page = priority
+            var pageIsPriority = true
             var morePages = true
             while !Task.isCancelled {
                 if page.isEmpty {
@@ -2496,14 +2497,18 @@ final class TMDBArtCache: ObservableObject {
                     afterID = next.lastID
                     morePages = next.rows.count == 400
                     page = next.rows
+                    pageIsPriority = false
                 }
                 let batch = page
+                let batchIsPriority = pageIsPriority
                 page = []
                 for item in batch {
                     guard !Task.isCancelled else { return }
                     let k = Self.key(for: item)
                     guard seen.insert(k).inserted else { continue }
                     if let e = entries[k], !(e.poster.isEmpty && e.at < cutoff) { continue }
+                    await holdForPlayback(kindKey, isPriority: batchIsPriority)
+                    guard !Task.isCancelled else { return }
                     if let e = await TMDBService.lookupArt(title: item.tmdbSearchTitle, isMovie: isMovie, apiKey: apiKey) {
                         store(e, key: k)
                         resolved += 1
@@ -2515,6 +2520,19 @@ final class TMDBArtCache: ObservableObject {
                 }
             }
             debugLog("[TMDB-ART] enrich \(kindKey): done, \(resolved) resolved")
+        }
+    }
+
+    /// The catalog walk waits while anything plays (see TMDBArtPlaybackHold);
+    /// priority titles, the rows on screen, go straight through.
+    private func holdForPlayback(_ kind: String, isPriority: Bool) async {
+        guard TMDBArtPlaybackHold.mustWait(isPriority: isPriority,
+                                           playbackActive: PlayerSession.shared.mode != .idle) else { return }
+        debugLog("[TMDB-ART] enrich \(kind): holding while playback runs")
+        while !Task.isCancelled,
+              TMDBArtPlaybackHold.mustWait(isPriority: isPriority,
+                                           playbackActive: PlayerSession.shared.mode != .idle) {
+            try? await Task.sleep(for: .seconds(TMDBArtPlaybackHold.pollSeconds))
         }
     }
 
