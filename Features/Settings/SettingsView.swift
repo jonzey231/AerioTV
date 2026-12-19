@@ -684,6 +684,16 @@ struct SettingsView: View {
                         .buttonStyle(PressableButtonStyle())
                         #endif
                         }
+                        if shows(.recommended) {
+                        NavigationLink(destination: RecommendedSettingsView()) {
+                            SettingsRow(icon: "wand.and.stars", iconColor: .accentPrimary,
+                                        title: "Recommended Settings",
+                                        subtitle: RecommendedSettingsView.rowSubtitle)
+                        }
+                        #if os(iOS)
+                        .buttonStyle(PressableButtonStyle())
+                        #endif
+                        }
                         if shows(.sync) {
                         NavigationLink(destination: SyncSettingsView()) {
                             SettingsRow(icon: "icloud.fill", iconColor: .accentPrimary,
@@ -818,6 +828,7 @@ struct SettingsView: View {
                 case .category(.dvr):            DVRSettingsView()
                 case .category(.appearance):     AppearanceSettingsView()
                 case .category(.general):        GeneralSettingsView()
+                case .category(.recommended):    RecommendedSettingsView()
                 case .category(.sync):           SyncSettingsView()
                 case .category(.syncCategories): SyncCategoriesSettingsView()
                 case .category(.developer):      DeveloperSettingsView()
@@ -857,6 +868,7 @@ struct SettingsView: View {
                 case .category(.dvr):            DVRSettingsView()
                 case .category(.appearance):     AppearanceSettingsView()
                 case .category(.general):        GeneralSettingsView()
+                case .category(.recommended):    RecommendedSettingsView()
                 case .category(.remoteControl):  RemoteControlSettingsView()
                 case .category(.sync):           SyncSettingsView()
                 case .category(.syncCategories): SyncCategoriesSettingsView()
@@ -1145,6 +1157,10 @@ struct SettingsView: View {
                     padSidebarRow(.general, icon: "switch.2", iconColor: .accentPrimary,
                                   title: "General", subtitle: "Startup, refresh, network")
                 }
+                if shows(.recommended) {
+                    padSidebarRow(.recommended, icon: "wand.and.stars", iconColor: .accentPrimary,
+                                  title: "Recommended Settings", subtitle: RecommendedSettingsView.rowSubtitle)
+                }
                 if shows(.sync) {
                     padSidebarRow(.sync, icon: "icloud.fill", iconColor: .accentPrimary,
                                   title: "Sync", subtitle: syncValueLabel)
@@ -1193,6 +1209,7 @@ struct SettingsView: View {
         case .category(.dvr):            DVRSettingsView()
         case .category(.appearance):     AppearanceSettingsView()
         case .category(.general):        GeneralSettingsView()
+        case .category(.recommended):    RecommendedSettingsView()
         case .category(.sync):           SyncSettingsView()
         case .category(.syncCategories): SyncCategoriesSettingsView()
         case .category(.developer):      DeveloperSettingsView()
@@ -1356,6 +1373,9 @@ struct SettingsView: View {
         items.append(TVSettingsRailItem(
             id: "general", route: .category(.general), label: "General",
             icon: "switch.2", iconColor: .accentPrimary, subtitle: "Startup, refresh, network"))
+        items.append(TVSettingsRailItem(
+            id: "recommended", route: .category(.recommended), label: "Recommended Settings",
+            icon: "wand.and.stars", iconColor: .accentPrimary, subtitle: RecommendedSettingsView.rowSubtitle))
         // Remote Control (#195/#196): live now that the player executor,
         // overlays, and guide dispatch all run the map.
         items.append(TVSettingsRailItem(
@@ -1411,6 +1431,7 @@ struct SettingsView: View {
         case .category(.dvr):            DVRSettingsView()
         case .category(.appearance):     AppearanceSettingsView()
         case .category(.general):        GeneralSettingsView()
+        case .category(.recommended):    RecommendedSettingsView()
         case .category(.remoteControl):  RemoteControlSettingsView()
         case .category(.sync):           SyncSettingsView()
         case .category(.syncCategories): SyncCategoriesSettingsView()

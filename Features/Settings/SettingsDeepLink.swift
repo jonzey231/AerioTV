@@ -33,6 +33,7 @@ enum SettingsDeepLinkPage: String, CaseIterable {
     case dvr
     case appearance
     case general
+    case recommended
     case remote          // tvOS only; no-op elsewhere
     case sync
     case developer
@@ -56,6 +57,7 @@ enum SettingsDeepLinkPage: String, CaseIterable {
         case .dvr:           return .dvr
         case .appearance:    return .appearance
         case .general:       return .general
+        case .recommended:   return .recommended
         case .remote:        return .remoteControl
         case .sync:          return .sync
         case .developer:     return .developer
