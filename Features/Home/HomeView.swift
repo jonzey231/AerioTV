@@ -3434,6 +3434,18 @@ final class ChannelStore: ObservableObject {
         debugLog("🔷 ChannelStore.fetchDispatcharr: launching concurrent fetches")
         async let groupsFetch   = dAPI.getChannelGroups()
         async let channelsFetch = dAPI.getChannels()
+        // The account read (whoami) and the chosen profile's membership do not
+        // depend on the channel list, so they overlap it instead of costing a
+        // round trip each after it (Android 58e820e9). Failure rules are the
+        // ones below: a failed whoami falls back to the stored snapshot, the
+        // chosen profile fails open, the account filter fails closed.
+        async let meFetch: DispatcharrUser? = try? dAPI.fetchCurrentUser()
+        let selectedProfileForFetch = activeServer?.dispatcharrSelectedProfileID
+        async let selectedFetch: (ids: Set<Int>?, error: String?)? = {
+            guard let id = selectedProfileForFetch else { return nil }
+            do { return (Set(try await dAPI.fetchChannelProfileChannelIDs(profileID: id)), nil) }
+            catch { return (nil, error.localizedDescription) }
+        }()
 
         let dGroups: [DispatcharrChannelGroup]
         do {
@@ -3466,7 +3478,7 @@ final class ChannelStore: ObservableObject {
         // Verified against the live server: /api/accounts/users/me/ returns
         // channel_profiles for X-API-Key auth (kids=[44], admin=[]).
         var effectiveProfileIDs = channelProfileIDs
-        if let user = try? await dAPI.fetchCurrentUser() {
+        if let user = await meFetch {
             effectiveProfileIDs = user.channelProfiles
             // The default profile's account for this playlist (ProfileHostHold).
             if let server = activeServer, server.id == serverID, ProfileOverlay.values(server.id.uuidString) == nil {
@@ -3500,11 +3512,19 @@ final class ChannelStore: ObservableObject {
         // showing everything unfiltered. A profile that decodes to an
         // empty allow-set is respected literally (it enables no channels).
         if !effectiveProfileIDs.isEmpty {
-            var allowedIDs = Set<Int>()
-            for profileID in effectiveProfileIDs {
-                let ids = try await dAPI.fetchChannelProfileChannelIDs(profileID: profileID)
-                allowedIDs.formUnion(ids)
-                debugLog("🔷 ChannelStore.fetchDispatcharr: profile \(profileID) -> \(ids.count) channel ids")
+            // Every profile's membership at once; any failure throws (fail
+            // closed) and cancels the rest.
+            let profileIDsToRead = effectiveProfileIDs
+            let allowedIDs: Set<Int> = try await withThrowingTaskGroup(of: (Int, [Int]).self) { group in
+                for profileID in profileIDsToRead {
+                    group.addTask { (profileID, try await dAPI.fetchChannelProfileChannelIDs(profileID: profileID)) }
+                }
+                var union = Set<Int>()
+                for try await (profileID, ids) in group {
+                    union.formUnion(ids)
+                    debugLog("🔷 ChannelStore.fetchDispatcharr: profile \(profileID) -> \(ids.count) channel ids")
+                }
+                return union
             }
             let before = dChannels.count
             dChannels = dChannels.filter { allowedIDs.contains($0.id) }
@@ -3518,14 +3538,13 @@ final class ChannelStore: ObservableObject {
         // convenience selection, so it fails OPEN: a membership-fetch
         // error logs and keeps the current list instead of failing the
         // whole load or blanking the lineup.
-        if let selectedProfileID = activeServer?.dispatcharrSelectedProfileID {
-            do {
-                let ids = Set(try await dAPI.fetchChannelProfileChannelIDs(profileID: selectedProfileID))
+        if let selectedProfileID = selectedProfileForFetch, let selected = await selectedFetch {
+            if let ids = selected.ids {
                 let before = dChannels.count
                 dChannels = dChannels.filter { ids.contains($0.id) }
                 debugLog("🔷 ChannelStore.fetchDispatcharr: selected profile \(selectedProfileID) filter \(before) -> \(dChannels.count) channels")
-            } catch {
-                debugLog("🔷 ChannelStore.fetchDispatcharr: selected profile \(selectedProfileID) fetch failed, keeping all channels (fail-open): \(error.localizedDescription)")
+            } else {
+                debugLog("🔷 ChannelStore.fetchDispatcharr: selected profile \(selectedProfileID) fetch failed, keeping all channels (fail-open): \(selected.error ?? "unknown")")
             }
         }
 
