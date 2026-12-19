@@ -9932,6 +9932,11 @@ private struct GuideProgramButton: View {
                 .layoutPriority(1)
             #endif
         }
+        #if os(tvOS)
+        // Broadcast: a program that has ended reads dimmer; the focused cell
+        // keeps full ink.
+        .opacity(guideStyle == .broadcast && !isFocused && prog.end <= Date() ? 0.58 : 1)
+        #endif
         .padding(.leading, 8 + leadingClip)
         .padding(.trailing, 8)
         .padding(.vertical, 6)
@@ -11580,6 +11585,8 @@ struct GuideCanvasCellModel: Equatable {
     let timeText: String
     /// Broadcast: points of the airing cell already gone (shaded), else 0.
     var elapsed: CGFloat = 0
+    /// Broadcast: the program has ended (its text draws dimmer).
+    var hasEnded: Bool = false
 }
 
 /// Row-wide drawing inputs. A change re-renders every cell of the row.
@@ -11693,7 +11700,8 @@ struct GuideCanvasRow: View {
                 infoAllowed: programInfoInGuide
                     && GuideProgramInfoButton.shows(mode: programInfoButtonMode, isLive: live),
                 timeText: timeText(p),
-                elapsed: elapsed)
+                elapsed: elapsed,
+                hasEnded: broadcast && p.end <= now)
         }
     }
 
@@ -12195,6 +12203,7 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
         }
         cell.container.backgroundColor = fill
         cell.shade.isHidden = m.elapsed <= 0
+        cell.text.opacity = m.hasEnded ? 0.58 : 1
         cell.shade.frame = CGRect(x: 0, y: 0, width: min(m.elapsed, max(1, m.width - gutter)), height: cellHeight)
         cell.info.contents = palette.infoImage
     }
