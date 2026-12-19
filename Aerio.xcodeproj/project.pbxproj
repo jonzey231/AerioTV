@@ -161,8 +161,12 @@
 		5E78653AC914E3F01DD09F7B /* SettingsMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E78541B1A57691D92ACD32B /* SettingsMetrics.swift */; };
 		5E78D9FC554EA8FD1F8E2855 /* SettingsMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E78541B1A57691D92ACD32B /* SettingsMetrics.swift */; };
 		5E7976A11FAC74DB0DAFF9BA /* SettingsDestination.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E791F286A06CD88BBA7B4C9 /* SettingsDestination.swift */; };
+		A7E0C0DE0000000000000032 /* SettingsSearchViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E0C0DE0000000000000031 /* SettingsSearchViews.swift */; };
+		A7E0C0DE0000000000000022 /* SettingsSearchIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E0C0DE0000000000000021 /* SettingsSearchIndex.swift */; };
 		A7E0C0DE0000000000000012 /* RecommendedSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E0C0DE0000000000000011 /* RecommendedSettingsView.swift */; };
 		5E79FE129A3D5750CD959ADB /* SettingsDestination.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E791F286A06CD88BBA7B4C9 /* SettingsDestination.swift */; };
+		A7E0C0DE0000000000000033 /* SettingsSearchViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E0C0DE0000000000000031 /* SettingsSearchViews.swift */; };
+		A7E0C0DE0000000000000023 /* SettingsSearchIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E0C0DE0000000000000021 /* SettingsSearchIndex.swift */; };
 		A7E0C0DE0000000000000013 /* RecommendedSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E0C0DE0000000000000011 /* RecommendedSettingsView.swift */; };
 		5E7AAC31F09DF14FF7413C87 /* TVSettingsSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7AC29D180954F5DB932FF1 /* TVSettingsSplitView.swift */; };
 		5E7AD5452EC3506ECA3B504C /* TVSettingsSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7AC29D180954F5DB932FF1 /* TVSettingsSplitView.swift */; };
@@ -572,6 +576,8 @@
 		5E78541B1A57691D92ACD32B /* SettingsMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsMetrics.swift; sourceTree = "<group>"; };
 		5E786BF6077FA6A633F43AD7 /* SettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSection.swift; sourceTree = "<group>"; };
 		5E791F286A06CD88BBA7B4C9 /* SettingsDestination.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsDestination.swift; sourceTree = "<group>"; };
+		A7E0C0DE0000000000000031 /* SettingsSearchViews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsSearchViews.swift; sourceTree = "<group>"; };
+		A7E0C0DE0000000000000021 /* SettingsSearchIndex.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SettingsSearchIndex.swift; sourceTree = "<group>"; };
 		A7E0C0DE0000000000000011 /* RecommendedSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RecommendedSettingsView.swift; sourceTree = "<group>"; };
 		5E7AC29D180954F5DB932FF1 /* TVSettingsSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TVSettingsSplitView.swift; sourceTree = "<group>"; };
 		5EA416D347F722E14878998A /* SettingsSubgroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSubgroup.swift; sourceTree = "<group>"; };
@@ -1125,6 +1131,8 @@
 				2C791BC8B23CD3EAA3E65BE1 /* AppearanceSettingsView.swift */,
 				5E7AC29D180954F5DB932FF1 /* TVSettingsSplitView.swift */,
 				5E791F286A06CD88BBA7B4C9 /* SettingsDestination.swift */,
+				A7E0C0DE0000000000000031 /* SettingsSearchViews.swift */,
+				A7E0C0DE0000000000000021 /* SettingsSearchIndex.swift */,
 				A7E0C0DE0000000000000011 /* RecommendedSettingsView.swift */,
 				5EAA00DL1000000000000001 /* SettingsDeepLink.swift */,
 				DA7E0A7E0000000000000005 /* DispatcharrKeyRejectedPrompt.swift */,
@@ -1675,6 +1683,8 @@
 				FD65778E5A378FA718D5D0E2 /* SettingsView.swift in Sources */,
 				5E7AD5452EC3506ECA3B504C /* TVSettingsSplitView.swift in Sources */,
 				5E79FE129A3D5750CD959ADB /* SettingsDestination.swift in Sources */,
+				A7E0C0DE0000000000000033 /* SettingsSearchViews.swift in Sources */,
+				A7E0C0DE0000000000000023 /* SettingsSearchIndex.swift in Sources */,
 				A7E0C0DE0000000000000013 /* RecommendedSettingsView.swift in Sources */,
 				5EAA00DL1000000000000002 /* SettingsDeepLink.swift in Sources */,
 				5E781BAFD54382D25F834CDD /* SettingsSection.swift in Sources */,
@@ -1887,6 +1897,8 @@
 				2DD98124C6F98D06EFED419A /* SettingsView.swift in Sources */,
 				5E7AAC31F09DF14FF7413C87 /* TVSettingsSplitView.swift in Sources */,
 				5E7976A11FAC74DB0DAFF9BA /* SettingsDestination.swift in Sources */,
+				A7E0C0DE0000000000000032 /* SettingsSearchViews.swift in Sources */,
+				A7E0C0DE0000000000000022 /* SettingsSearchIndex.swift in Sources */,
 				A7E0C0DE0000000000000012 /* RecommendedSettingsView.swift in Sources */,
 				5EAA00DL1000000000000003 /* SettingsDeepLink.swift in Sources */,
 				5E783C4A3D74F99510FB9AD5 /* SettingsSection.swift in Sources */,
