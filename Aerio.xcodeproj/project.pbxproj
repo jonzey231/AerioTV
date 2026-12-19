@@ -315,6 +315,7 @@
 		B76CD4D353AB0D45EEF9F480 /* Typography.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11C8C5B56FBF497EF66CA96 /* Typography.swift */; };
 		B997EA931623455C8A931F29 /* ProgramInfoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7BA4153D0B047D0BF40ACEE /* ProgramInfoView.swift */; };
 		BA33A33C572E086E61AA73AB /* VODService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C548BC428D32F3966A46C27 /* VODService.swift */; };
+		A1TAPH0000000000000000B1 /* TMDBArtPlaybackHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1TAPH0000000000000000F1 /* TMDBArtPlaybackHold.swift */; };
 		BC00C290CFD296C79CD18EB6 /* Pods-Aerio_iOS-frameworks.sh in Resources */ = {isa = PBXBuildFile; fileRef = CF54ACE468E89E4259601D31 /* Pods-Aerio_iOS-frameworks.sh */; };
 		BCDF7E0F704CA13AC20C4842 /* SettingsTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2319C78BB8AC801A0932DBCE /* SettingsTextField.swift */; };
 		BDD64B832F76FD240055F82C /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = BDD64B822F76FD240055F82C /* MPVKit */; };
@@ -350,6 +351,7 @@
 		D361421CBA05BF602FCEAE80 /* DispatcharrDirectConnect.swift in Sources */ = {isa = PBXBuildFile; fileRef = 876ADA5C12D5B9BAC39C9F22 /* DispatcharrDirectConnect.swift */; };
 		D50E5DFBD9787AC5568AD17A /* LocalRecordingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1124AFB90B57F17E01204AA /* LocalRecordingSession.swift */; };
 		D707545F75A250B3657868F5 /* VODService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C548BC428D32F3966A46C27 /* VODService.swift */; };
+		A1TAPH0000000000000000B2 /* TMDBArtPlaybackHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1TAPH0000000000000000F1 /* TMDBArtPlaybackHold.swift */; };
 		D9B2C4CC2563512B2741AF83 /* TVShowsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D833EF1D35443BFAEE1480B5 /* TVShowsView.swift */; };
 		DA8D78550B95A889171982BC /* MoviesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6E46AD7A6F742E358FBB43 /* MoviesView.swift */; };
 		DB7474780DADD2D4B35AE071 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00F4EE98C1564A7E3A5DD86B /* SearchView.swift */; };
@@ -545,6 +547,7 @@
 		E5A3C0DE0000000000000001 /* LiveSearchMatcher.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveSearchMatcher.swift; sourceTree = "<group>"; };
 		4B9C3D4E2F6A718903BB5C7D /* SyncFlags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncFlags.swift; sourceTree = "<group>"; };
 		4C548BC428D32F3966A46C27 /* VODService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VODService.swift; sourceTree = "<group>"; };
+		A1TAPH0000000000000000F1 /* TMDBArtPlaybackHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TMDBArtPlaybackHold.swift; sourceTree = "<group>"; };
 		4D65D8707C8FA1760DCE6708 /* WelcomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeView.swift; sourceTree = "<group>"; };
 		1152A486413F697C7356293F /* OnboardingSyncSteps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingSyncSteps.swift; sourceTree = "<group>"; };
 		726BF4C46D7BD370C1BC6735 /* WelcomeSyncChain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeSyncChain.swift; sourceTree = "<group>"; };
@@ -830,6 +833,7 @@
 				9CCC4F9DC3019E15FB84C5DC /* MediaServerAPIs.swift */,
 				57B139E212EB25D7559B5A0C /* PlaylistParsers.swift */,
 				4C548BC428D32F3966A46C27 /* VODService.swift */,
+				A1TAPH0000000000000000F1 /* TMDBArtPlaybackHold.swift */,
 				693A71F4A4429F56337992E6 /* StreamingAPIs.swift */,
 				D5C0DA7A0000000000000009 /* DispatcharrAppDataClient.swift */,
 				6F9F2E0DF2867ED959950125 /* XtreamSeriesAPI.swift */,
@@ -1691,6 +1695,7 @@
 				AA10CA7A0001000000000022 /* VODSweepActivity.swift in Sources */,
 				AA10CA7A0001000000000002 /* VODCatalogModels.swift in Sources */,
 				BA33A33C572E086E61AA73AB /* VODService.swift in Sources */,
+				A1TAPH0000000000000000B1 /* TMDBArtPlaybackHold.swift in Sources */,
 				8D2CF5152AE5713290F75C94 /* WelcomeView.swift in Sources */,
 				5A0B9F5CC2E3B26FD8D10C19 /* OnboardingSyncSteps.swift in Sources */,
 				679F035F27ED2C931722FEE2 /* WelcomeSyncChain.swift in Sources */,
@@ -1901,6 +1906,7 @@
 				AA10CA7A0001000000000023 /* VODSweepActivity.swift in Sources */,
 				AA10CA7A0001000000000003 /* VODCatalogModels.swift in Sources */,
 				D707545F75A250B3657868F5 /* VODService.swift in Sources */,
+				A1TAPH0000000000000000B2 /* TMDBArtPlaybackHold.swift in Sources */,
 				58753215820D219D87D24402 /* WelcomeView.swift in Sources */,
 				BFDFC37CFD67AE5D56606A1B /* OnboardingSyncSteps.swift in Sources */,
 				0F4B69220FA8BC283C66A689 /* WelcomeSyncChain.swift in Sources */,
