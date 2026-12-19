@@ -12,6 +12,7 @@ cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 { echo "import Foundation"; awk '/^\/\/ BEGIN M3UAttributeScanner/{f=1} f{print} /^\/\/ END M3UAttributeScanner/{f=0}' ../../Networking/PlaylistParsers.swift; } > "$OUT/Scanner.swift"
 grep -q "enum M3UAttributeScanner" "$OUT/Scanner.swift" || { echo "scanner block not found"; exit 1; }
-if [ -n "$SWIFTC" ]; then CC="$SWIFTC"; elif command -v xcrun >/dev/null; then CC="xcrun swiftc"; else CC=swiftc; fi
-$CC -swift-version 6 -O -o "$OUT/m3u_tests" main.swift "$OUT/Scanner.swift"
+# An array, so the command splits the same under bash and zsh (CI runs `zsh run.sh`).
+if [ -n "$SWIFTC" ]; then CC=("$SWIFTC"); elif command -v xcrun >/dev/null; then CC=(xcrun swiftc); else CC=(swiftc); fi
+"${CC[@]}" -swift-version 6 -O -o "$OUT/m3u_tests" main.swift "$OUT/Scanner.swift"
 "$OUT/m3u_tests" "$@"
