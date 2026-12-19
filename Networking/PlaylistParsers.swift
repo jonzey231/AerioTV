@@ -717,6 +717,9 @@ final class XMLTVParser: NSObject, XMLParserDelegate {
     }()
 
     private func parseXMLTVDate(_ str: String) -> Date? {
+        // Hand-parsed for the two shapes feeds use (Android 2a79c88d); every
+        // other shape takes the formatters below, unchanged.
+        if let d = XMLTVDateFastPath.parse(str) { return d }
         let s = str.trimmingCharacters(in: .whitespaces)
         if let d = Self.xmltvFmtTZ.date(from: s) { return d }
         return Self.xmltvFmtUTC.date(from: s)
