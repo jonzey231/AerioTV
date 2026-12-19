@@ -1137,15 +1137,6 @@ enum GuideStyle: String, CaseIterable {
     #endif
     /// Gap kept around each cell, in points.
     var cellGap: CGFloat { self == .broadcast ? 2 : 0 }
-
-    /// Picking Broadcast moves the app to the Primetime theme, its default, but
-    /// only from the untouched AerioTV default: a theme the user chose stays.
-    @MainActor
-    static func adoptDefaultTheme(for stored: String) {
-        guard GuideStyle(stored: stored) == .broadcast,
-              ThemeManager.shared.selectedTheme == .aerio else { return }
-        ThemeManager.shared.selectedTheme = .primetime
-    }
 }
 
 

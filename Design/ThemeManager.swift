@@ -13,7 +13,7 @@ enum AppTheme: String, CaseIterable, Codable {
     case lavender    = "lavender"      // Purple/violet
     case monochrome  = "monochrome"    // Pure greyscale
     case light       = "light"         // Neutral low-chroma palette that reads on white
-    case primetime   = "primetime"     // Charcoal + azure: the Broadcast guide style's default
+    case primetime   = "primetime"     // Charcoal + azure: made for the Broadcast guide style
     case custom      = "custom"        // Derived from one user color (CustomThemePalette)
 
     var displayName: String {
