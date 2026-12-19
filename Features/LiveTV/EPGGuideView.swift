@@ -8262,11 +8262,14 @@ struct EPGGuideView: View {
             let range = visibleTimeRange(sliceOffset: sliceOffset)
             ForEach(hourMarkers(from: range.start, to: range.end), id: \.self) { date in
                 let offset = xOffset(for: date)
+                // Broadcast reads in hour blocks: hour labels bold and bright,
+                // half-hour labels smaller and dimmer. Classic: one weight.
+                let tier = GuideTimeLabelTier(broadcast: guideIsBroadcast, date: date)
                 VStack(spacing: 0) {
                     #if os(tvOS)
                     Text(timeFormatter.string(from: date).lowercased())
-                        .scaledFont(.system(size: 20, weight: .medium).subtext())
-                        .foregroundColor(Color.contrastText(.textSecondary))
+                        .scaledFont(.system(size: 20 * tier.sizeFactor, weight: tier.weight).subtext())
+                        .foregroundColor(tier.color)
                     #else
                     // Scale with `guideScale` so shrinking / enlarging
                     // the grid also resizes the time-column labels.
@@ -8275,8 +8278,8 @@ struct EPGGuideView: View {
                     // producing oversized headers at 0.75x and
                     // undersized ones at 1.5x (R3 review finding).
                     Text(timeFormatter.string(from: date).lowercased())
-                        .scaledFont(.system(size: 10 * guideScale, weight: .medium).subtext())
-                        .foregroundColor(Color.contrastText(.textSecondary))
+                        .scaledFont(.system(size: 10 * guideScale * tier.sizeFactor, weight: tier.weight).subtext())
+                        .foregroundColor(tier.color)
                     #endif
                 }
                 .offset(x: offset + 8)
@@ -10760,6 +10763,29 @@ private struct GuideEmptyRowButton: View {
     }
 }
 #endif
+
+/// Time header label look. Classic: every label medium weight in the
+/// secondary text color. Broadcast: hour labels bold in the primary color,
+/// half-hour labels 85% size in the tertiary color, so the ruler reads in
+/// hour blocks.
+private struct GuideTimeLabelTier {
+    let sizeFactor: CGFloat
+    let weight: Font.Weight
+    let color: Color
+
+    @MainActor
+    init(broadcast: Bool, date: Date) {
+        guard broadcast else {
+            sizeFactor = 1; weight = .medium; color = Color.contrastText(.textSecondary)
+            return
+        }
+        if Calendar.current.component(.minute, from: date) == 0 {
+            sizeFactor = 1; weight = .bold; color = Color.contrastText(.textPrimary)
+        } else {
+            sizeFactor = 0.85; weight = .medium; color = Color.contrastText(.textTertiary)
+        }
+    }
+}
 
 // MARK: - Guide Button Style (tvOS)
 // Emby-style: NO scale on focus, just color change handled by the cell itself.
