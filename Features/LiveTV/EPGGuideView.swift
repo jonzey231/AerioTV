@@ -8460,7 +8460,8 @@ struct EPGGuideView: View {
             if i + 1 < progs.count { maxEnd = min(maxEnd, max(progs[i + 1].start, windowStart)) }
             let x = xOffset(for: clampedStart)
             let rawWidth = CGFloat(maxEnd.timeIntervalSince(clampedStart) / totalDuration) * totalGridWidth
-            out.append(GuideCanvasSlot(prog: prog, x: x, width: max(20, rawWidth - cellGap)))
+            out.append(GuideCanvasSlot(prog: prog, x: x, width: max(20, rawWidth - cellGap),
+                                       start: clampedStart, pointsPerSecond: pixelsPerHour / 3600))
         }
         return out
     }
@@ -8519,7 +8520,9 @@ struct EPGGuideView: View {
             onWatchCatchup: { ch, gp in handleWatchCatchup(channel: ch, prog: gp) },
             focusedProgramID: $focusedProgramID,
             sidebarOpen: sidebarOpen,
-            compact: previewMode
+            compact: previewMode,
+            drawnStart: clampedStart,
+            pointsPerSecond: pixelsPerHour / 3600
         )
         .equatable()
         }
@@ -9484,7 +9487,8 @@ extension GuideProgramButton: @MainActor Equatable {
               a.leadingClip == b.leadingClip,
               a.shortTimeFormatter === b.shortTimeFormatter else { return false }
         #if os(tvOS)
-        guard a.sidebarOpen == b.sidebarOpen, a.compact == b.compact else { return false }
+        guard a.sidebarOpen == b.sidebarOpen, a.compact == b.compact,
+              a.drawnStart == b.drawnStart, a.pointsPerSecond == b.pointsPerSecond else { return false }
         #endif
         return true
     }
@@ -9547,6 +9551,10 @@ private struct GuideProgramButton: View {
     var sidebarOpen: Bool = false
     /// Channel Preview layout: title + tags only (the banner carries the rest).
     var compact: Bool = false
+    /// Broadcast elapsed shade: the instant at the cell's leading edge and the
+    /// grid scale, so the now line sits (now - drawnStart) * pointsPerSecond in.
+    var drawnStart: Date? = nil
+    var pointsPerSecond: CGFloat = 0
     /// Fires the moment this cell takes focus (Channel Preview banner).
     #endif
     // Access ReminderManager directly, @ObservedObject on a singleton
@@ -9930,6 +9938,24 @@ private struct GuideProgramButton: View {
         // Emby style: full row height, flat rectangle unless Rounded
         // Program Cells is on (GH #87).
         .frame(width: width, height: rowHeight, alignment: guideStyle == .broadcast ? .leading : .topLeading)
+        #if os(tvOS)
+        // Broadcast: the part of the airing program already gone is shaded,
+        // between the fill and the text (not on the focused cell).
+        .background(alignment: .leading) {
+            if guideStyle == .broadcast, !isFocused, let start = drawnStart,
+               pointsPerSecond > 0, prog.end > Date() {
+                TimelineView(.everyMinute) { context in
+                    let elapsed = context.date >= prog.start && context.date < prog.end
+                        ? min(width, max(0, CGFloat(context.date.timeIntervalSince(start)) * pointsPerSecond))
+                        : 0
+                    Color.black.opacity(0.22)
+                        .frame(width: elapsed)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .clipShape(cellShape)
+                }
+            }
+        }
+        #endif
         .background(cellBackground, in: cellShape)
         #if os(tvOS)
         // The focus highlight is the brighter cellBackground, but on
@@ -11532,6 +11558,10 @@ struct GuideCanvasSlot: Equatable {
     /// Grid x of the cell's leading edge and its drawn width.
     let x: CGFloat
     let width: CGFloat
+    /// The instant at the leading edge and the grid scale (Broadcast's
+    /// elapsed shade ends at (now - start) * pointsPerSecond).
+    var start: Date = .distantPast
+    var pointsPerSecond: CGFloat = 0
 }
 
 /// Everything one cell draws. Equal models draw the same pixels.
@@ -11548,6 +11578,8 @@ struct GuideCanvasCellModel: Equatable {
     /// frame by the row view.
     let infoAllowed: Bool
     let timeText: String
+    /// Broadcast: points of the airing cell already gone (shaded), else 0.
+    var elapsed: CGFloat = 0
 }
 
 /// Row-wide drawing inputs. A change re-renders every cell of the row.
@@ -11641,10 +11673,14 @@ struct GuideCanvasRow: View {
     private func models(now: Date) -> [GuideCanvasCellModel] {
         _ = staging.isStaging
         let reminders = ReminderManager.shared
+        let broadcast = GuideStyle(stored: guideStyleRaw) == .broadcast
         return slots.map { slot in
             let p = slot.prog
             let live = p.start <= now && p.end > now
             let future = p.start > now
+            let elapsed = broadcast && live
+                ? min(slot.width, max(0, CGFloat(now.timeIntervalSince(slot.start)) * slot.pointsPerSecond).rounded())
+                : 0
             return GuideCanvasCellModel(
                 prog: p, x: slot.x, width: slot.width, isLive: live,
                 canReplay: channel.canReplay(start: p.start, end: p.end, now: now),
@@ -11656,7 +11692,8 @@ struct GuideCanvasRow: View {
                     title: p.title, start: p.start, end: p.end),
                 infoAllowed: programInfoInGuide
                     && GuideProgramInfoButton.shows(mode: programInfoButtonMode, isLive: live),
-                timeText: timeText(p))
+                timeText: timeText(p),
+                elapsed: elapsed)
         }
     }
 
@@ -11911,6 +11948,8 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
     private final class Cell {
         var model: GuideCanvasCellModel
         let container = CALayer()
+        /// Broadcast: the shade over the elapsed part of the airing cell.
+        let shade = CALayer()
         let text = CALayer()
         let info = CALayer()
         /// Left clip and text width the current bitmap was drawn for.
@@ -12021,6 +12060,8 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
                 if redraw { render(cell, sync: false) }
             } else {
                 let cell = Cell(model: m)
+                cell.shade.backgroundColor = UIColor.black.withAlphaComponent(0.22).cgColor
+                cell.container.addSublayer(cell.shade)
                 for l in [cell.text, cell.info] {
                     l.contentsGravity = .topLeft
                     l.contentsScale = currentScale
@@ -12153,6 +12194,8 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
             fill = m.isLive ? palette.liveFill : palette.cardFill
         }
         cell.container.backgroundColor = fill
+        cell.shade.isHidden = m.elapsed <= 0
+        cell.shade.frame = CGRect(x: 0, y: 0, width: min(m.elapsed, max(1, m.width - gutter)), height: cellHeight)
         cell.info.contents = palette.infoImage
     }
 
