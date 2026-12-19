@@ -32,6 +32,16 @@ import SQLite3
 // connections: `db` for `work`, `scanReader` for the grid's whole-catalog
 // scan (on its own queue, so counts and page writes do not queue behind it),
 // and `rowReader` for windows of rows, which is the only one main touches.
+
+/// Set when a page that asked for a long catalog walk is gone, so the walk stops
+/// instead of holding the catalog queue until it finishes.
+final class ScanStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var stopped: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    func stop() { lock.lock(); flag = true; lock.unlock() }
+}
+
 final class VODCatalogStore: @unchecked Sendable {
 
     static let shared = VODCatalogStore()
@@ -233,10 +243,11 @@ final class VODCatalogStore: @unchecked Sendable {
     }
 
     /// Prepare, bind, and call `row` for every result row.
+    /// `stop`, when given, ends the walk early: the page that asked has gone away.
     /// `on` picks a connection other than the shared one. True when every row was read.
     @discardableResult
     private func query(_ sql: String, _ values: [Bound] = [], on connection: OpaquePointer? = nil,
-                       row: (OpaquePointer) -> Void) -> Bool {
+                       stop: ScanStop? = nil, row: (OpaquePointer) -> Void) -> Bool {
         guard let db = connection ?? self.db else { return false }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -245,8 +256,11 @@ final class VODCatalogStore: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         bind(stmt, values)
+        var seen = 0
         var rc = sqlite3_step(stmt)
         while rc == SQLITE_ROW {
+            seen += 1
+            if let stop, seen & 255 == 0, stop.stopped { return false }
             row(stmt)
             rc = sqlite3_step(stmt)
         }
@@ -665,8 +679,11 @@ final class VODCatalogStore: @unchecked Sendable {
     /// roughly 3 MB here instead of the gigabytes the mapped item array
     /// needed. Always off the main actor.
     func buildLibrary(_ q: VODCatalogQuery) async -> VODWindowList {
+        let stop = ScanStop()
         let asked = Date()
-        return await offMain(on: scanQueue) { [weak self] () -> VODWindowList in
+        return await withTaskCancellationHandler { await offMain(on: scanQueue) { [weak self] () -> VODWindowList in
+            // A scan queued behind others is skipped once its page is gone.
+            guard !stop.stopped else { return VODWindowList.empty }
             guard let self, let reader = self.connection(self.scanReader) else { return VODWindowList.empty }
             let started = Date()
             let k = self.kindCode(q.kind)
@@ -703,11 +720,13 @@ final class VODCatalogStore: @unchecked Sendable {
             var buckets: [UInt8] = []
             ids.reserveCapacity(4096)
             buckets.reserveCapacity(4096)
-            let complete = self.query(sql, args, on: reader) { stmt in
+            let complete = self.query(sql, args, on: reader, stop: stop) { stmt in
                 ids.append(sqlite3_column_int64(stmt, 0))
                 let b = self.text(stmt, 1)?.utf8.first ?? UInt8(ascii: "#")
                 buckets.append(b)
             }
+            // A stopped scan holds a partial list; nobody is waiting for it.
+            if stop.stopped { return VODWindowList.empty }
             let list = VODWindowList(store: self, rowIDs: ids, buckets: buckets)
             debugLog("[VOD-CAT] library built: kind=\(k) \(ids.count) titles in "
                      + "\(Int(Date().timeIntervalSince(started) * 1000)) ms, after waiting "
@@ -717,7 +736,7 @@ final class VODCatalogStore: @unchecked Sendable {
             // Never save what an interrupted read left: it would pass for the library.
             if complete, !ids.isEmpty, let key = self.savedKey(q) { self.saveOrder(key, list) }
             return list
-        }
+        } } onCancel: { stop.stop() }
     }
 
     // MARK: - The saved order
