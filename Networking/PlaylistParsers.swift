@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Compression
 
 // MARK: - M3U Parsed Channel
@@ -205,11 +206,33 @@ struct M3UParser {
     }()
 
     static func fetchAndParse(url: URL) async throws -> [M3UChannel] {
+        // Unconditional: never nil.
+        try await fetchAndParse(url: url, conditional: false) ?? []
+    }
+
+    /// An unattended refresh of a plain M3U URL (Android 8cf35038): sends the
+    /// stored ETag / Last-Modified and returns nil on 304, so the caller keeps
+    /// the list it has. A user refresh stays unconditional.
+    static func fetchAndParseIfChanged(url: URL) async throws -> [M3UChannel]? {
+        try await fetchAndParse(url: url, conditional: true)
+    }
+
+    private static func fetchAndParse(url: URL, conditional: Bool) async throws -> [M3UChannel]? {
         // GH #26: download to disk + line-stream the parse (see parseFile).
-        let (tempURL, response) = try await session.download(from: url)
+        var request = URLRequest(url: url)
+        if conditional {
+            let stored = M3UValidators.load(for: url)
+            if let etag = stored.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+            if let modified = stored.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
+        }
+        let (tempURL, response) = try await session.download(for: request)
         defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
+        }
+        if conditional, http.statusCode == 304 {
+            debugLog("📺 M3U unchanged (304); keeping the current channel list")
+            return nil
         }
         guard (200...299).contains(http.statusCode) else {
             // Keep the status code: ChannelStore's retry loop only retries
@@ -230,7 +253,9 @@ struct M3UParser {
         if http.statusCode == 204 || bytes == 0 {
             throw APIError.emptyResponse(http.statusCode)
         }
-        return try parseFile(at: tempURL)
+        let parsed = try parseFile(at: tempURL)
+        M3UValidators.save(from: http, for: url)
+        return parsed
     }
 
 }
@@ -772,5 +797,29 @@ final class XMLTVParser: NSObject, XMLParserDelegate {
                     Int(ns.substring(with: m.range(at: 2))))
         }
         return (nil, nil)
+    }
+}
+
+
+/// ETag / Last-Modified of the last full download of a plain M3U URL, for the
+/// conditional unattended refresh (Android 8cf35038). Keyed by a hash of the
+/// URL, which can carry credentials.
+enum M3UValidators {
+    private static func key(_ url: URL) -> String {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        return "m3uValidators." + digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func load(for url: URL) -> (etag: String?, lastModified: String?) {
+        let d = UserDefaults.standard.dictionary(forKey: key(url)) as? [String: String] ?? [:]
+        return (d["etag"], d["lastModified"])
+    }
+
+    static func save(from http: HTTPURLResponse, for url: URL) {
+        var d: [String: String] = [:]
+        if let etag = http.value(forHTTPHeaderField: "ETag"), !etag.isEmpty { d["etag"] = etag }
+        if let modified = http.value(forHTTPHeaderField: "Last-Modified"), !modified.isEmpty { d["lastModified"] = modified }
+        if d.isEmpty { UserDefaults.standard.removeObject(forKey: key(url)) }
+        else { UserDefaults.standard.set(d, forKey: key(url)) }
     }
 }

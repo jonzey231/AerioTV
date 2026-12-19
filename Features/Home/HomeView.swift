@@ -1803,11 +1803,16 @@ final class ChannelStore: ObservableObject {
     /// Silent channel re-pull for a resume: the list on screen stays up
     /// (load only shows the spinner when there is nothing cached) and the
     /// fetch replaces it when it lands.
+    /// A conditional refresh's changed download, handed to fetchM3U so the
+    /// playlist is not fetched twice. Set and cleared within one load.
+    private var preParsedM3U: (url: String, channels: [M3UChannel])?
+
     func refreshChannelsQuietly(servers: [ServerConnection]) async {
         guard let server = servers.first(where: { $0.isActive }) ?? servers.first,
               server.id == currentChannelServerID, !channels.isEmpty else { return }
         loadTask?.cancel()
-        let task = Task { await load(server: server) }
+        // Unattended: a plain M3U URL is fetched conditionally (Android 8cf35038).
+        let task = Task { await load(server: server, conditional: true) }
         loadTask = task
         await task.value
     }
@@ -2184,9 +2189,13 @@ final class ChannelStore: ObservableObject {
 
     // MARK: - Private Loader
 
-    private func load(server: ServerConnection) async {
+    /// `conditional`: an unattended refresh over a list already on screen. A
+    /// plain M3U URL then sends its stored ETag / Last-Modified, and a 304
+    /// keeps the current list (Android 8cf35038). A user refresh never sets it.
+    private func load(server: ServerConnection, conditional: Bool = false) async {
         // Only show a full-screen spinner when there is nothing cached yet.
         isLoading = channels.isEmpty
+        let conditionalM3U = conditional && !channels.isEmpty
         error = nil
         let start = Date()
 
@@ -2246,6 +2255,22 @@ final class ChannelStore: ObservableObject {
             guard !Task.isCancelled else { isLoading = false; return }
             do {
                 debugLog("🔷 ChannelStore.load: calling fetchChannels attempt \(attempt)")
+                if conditionalM3U, type == .m3uPlaylist,
+                   XtreamCodesAPI.credentials(fromGetPhpURL: baseURL) == nil,
+                   let url = URL(string: baseURL) {
+                    guard let parsed = try await M3UParser.fetchAndParseIfChanged(url: url) else {
+                        // 304: the list on screen stands. Counts as a refresh.
+                        guard !Task.isCancelled else { isLoading = false; return }
+                        Self.noteChannelRefresh(serverID: serverID)
+                        error = nil
+                        isLoading = false
+                        return
+                    }
+                    // Changed: fetchM3U below builds from this download
+                    // instead of fetching the playlist a second time.
+                    preParsedM3U = (baseURL, parsed)
+                }
+                defer { preParsedM3U = nil }
                 let (items, groups) = try await fetchChannels(
                     type: type, baseURL: baseURL,
                     username: username, password: password,
@@ -3250,7 +3275,13 @@ final class ChannelStore: ObservableObject {
         // across. M3UParser.fetchAndParse already does the streaming download,
         // charset detection and the empty-body / HTTP guards this inline copy
         // was duplicating by hand.
-        let parsed = try await M3UParser.fetchAndParse(url: url)
+        let parsed: [M3UChannel]
+        if let pre = preParsedM3U, pre.url == baseURL {
+            preParsedM3U = nil
+            parsed = pre.channels
+        } else {
+            parsed = try await M3UParser.fetchAndParse(url: url)
+        }
         var groups: [String] = []
         for ch in parsed {
             if !ch.groupTitle.isEmpty && !groups.contains(ch.groupTitle) { groups.append(ch.groupTitle) }
