@@ -271,7 +271,7 @@ final class ThemeManager: ObservableObject, @unchecked Sendable {
     }
 
     private init() {
-        selectedTheme    = AppTheme(rawValue: storedTheme) ?? .aerio
+        selectedTheme    = ThemeManager.displayed(AppTheme(rawValue: storedTheme) ?? .aerio)
         liquidGlassStyle = LiquidGlassStyle(rawValue: storedGlassStyle) ?? .tinted
         // Absent stored value resolves to .dark, the single most important
         // upgrade-safety property (existing users must not flip to light).
@@ -306,7 +306,7 @@ final class ThemeManager: ObservableObject, @unchecked Sendable {
         // profile's theme (iPad 2026-11-03: Jordan's lavender after the
         // switch back to Logan).
         let ud = UserDefaults.standard
-        let t = AppTheme(rawValue: ud.string(forKey: "selectedTheme") ?? "") ?? .aerio
+        let t = ThemeManager.displayed(AppTheme(rawValue: ud.string(forKey: "selectedTheme") ?? "") ?? .aerio)
         if t != selectedTheme { selectedTheme = t }
         let g = LiquidGlassStyle(rawValue: ud.string(forKey: "liquidGlassStyle") ?? "") ?? .tinted
         if g != liquidGlassStyle { liquidGlassStyle = g }
@@ -337,8 +337,39 @@ final class ThemeManager: ObservableObject, @unchecked Sendable {
 
     func setTheme(_ theme: AppTheme) {
         useCustomAccent = false   // Preset selection always overrides a custom accent
+        // A theme picked here (AerioTV included) wins over Broadcast's Primetime.
+        UserDefaults.standard.removeObject(forKey: ThemeManager.broadcastPrimetimeKey)
         selectedTheme   = theme
         storedTheme     = theme.rawValue
+    }
+
+    /// Device-local (not in SyncItemCatalog): the Broadcast guide style shows
+    /// Primetime, the palette it is designed around, over the AerioTV default.
+    static let broadcastPrimetimeKey = "guide.broadcastPrimetime"
+
+    /// The theme this device draws with. `selectedTheme` holds it; the synced
+    /// "selectedTheme" default keeps the user's own choice. Broadcast shows
+    /// Primetime when it was turned on while the theme was still the untouched
+    /// AerioTV default, without writing the synced theme (that changed every
+    /// device the user owns).
+    static func displayed(_ stored: AppTheme) -> AppTheme {
+        let ud = UserDefaults.standard
+        let broadcast = GuideStyle(stored: ud.string(forKey: LogoCorners.guideStyleKey) ?? LogoCorners.guideStyleDefault) == .broadcast
+        return broadcast && stored == .aerio && ud.bool(forKey: broadcastPrimetimeKey) ? .primetime : stored
+    }
+
+    /// Settings > Live TV > Guide Style changed. Turning Broadcast on while the
+    /// theme is still the AerioTV default makes this device show Primetime;
+    /// either way the shown theme follows the new style.
+    @MainActor
+    func guideStyleDidChange(to raw: String) {
+        let ud = UserDefaults.standard
+        if GuideStyle(stored: raw) == .broadcast {
+            let stored = ud.string(forKey: "selectedTheme")
+            if stored == nil || stored == AppTheme.aerio.rawValue { ud.set(true, forKey: ThemeManager.broadcastPrimetimeKey) }
+        }
+        let t = ThemeManager.displayed(AppTheme(rawValue: ud.string(forKey: "selectedTheme") ?? "") ?? .aerio)
+        if t != selectedTheme { selectedTheme = t }
     }
 
     /// Sets the Custom theme's base color from a hex string (with or
