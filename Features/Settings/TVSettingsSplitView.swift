@@ -270,9 +270,9 @@ struct TVSettingsSplitView<Detail: View>: View {
             .padding(.trailing, 16)
         }
         // The whole rail fits without scrolling, so it never moves: the row
-        // pitch (RailMetrics) fits 12 rows, Android TV's count with its
-        // Updates row, between the resting top and the bottom safe area at
-        // the default text size; Apple uses the same pitch for its 11.
+        // pitch (RailMetrics) fits 13 rows (Search Settings through About)
+        // between the resting top and the bottom safe area at the default
+        // text size.
         // Larger text sizes can still overflow, and then the rail scrolls.
         // A tvOS ScrollView does not clip, so scrolled rows drew above the
         // rail into the tab bar's band (device report 2026-11-12); they now
@@ -426,13 +426,14 @@ private struct TVRailReturnGuide: UIViewRepresentable {
     }
 }
 
-/// Rail geometry, in points. 12 rows x 64 + 11 gaps x 4 = 812, which fits
+/// Rail geometry, in points. 13 rows x 61 + 12 gaps x 2 = 817, which fits
 /// the 823 between the resting top (40 below the rail's top edge) and the
 /// bottom safe area. The 26/18 pt label and subtitle measure 55 pt at the
-/// default text size, inside the 64 pt row.
+/// default text size, inside the 61 pt row. (Was 12 rows x 64 + 11 x 4;
+/// Search Settings and Recommended Settings added the 12th and 13th rows.)
 private enum RailMetrics {
-    static let rowHeight: CGFloat = 64
-    static let rowGap: CGFloat = 4
+    static let rowHeight: CGFloat = 61
+    static let rowGap: CGFloat = 2
     /// The first row's top, below the rail's top edge (unchanged from the
     /// scrolling rail's 40 pt top padding). The pane shares this line.
     static let restingTop: CGFloat = TVSettingsPaneMetrics.topLine

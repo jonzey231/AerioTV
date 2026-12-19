@@ -1,5 +1,6 @@
 // Settings pure-logic tests: the Recommended Settings rules
-// (DeviceRecommendations). Run with ./run.sh on a Mac.
+// (DeviceRecommendations) and the Settings search index and ranking
+// (SettingsSearchIndex). Run with ./run.sh on a Mac.
 
 import Foundation
 
@@ -162,6 +163,66 @@ do {
     eq(s.dvrStorageCapMB, 5 * 1024, "dvrMaxLocalStorageMB")
     let empty = DeviceLocalSettings.read(from: UserDefaults(suiteName: "settings-tests-empty-\(UUID().uuidString)")!, dvrVisible: true)
     eq(empty, DeviceLocalSettings(), "unset keys read as the pages' defaults")
+}
+
+// MARK: - Search
+
+typealias S = SettingsSearchIndex
+
+func titles(_ q: String, platform: SettingsSearchPlatforms = .mobile,
+            visible: (SettingsDestination) -> Bool = { _ in true }) -> [String] {
+    S.search(q, platform: platform, isPageVisible: visible).map(\.title)
+}
+
+do {
+    eq(titles(""), [], "empty query: no results (the root shows)")
+    eq(titles("   "), [], "blank query: no results")
+    eq(titles("buffer size").first, "Buffer Size", "exact title first")
+    eq(titles("BUFFER").first, "Buffer Size", "case-insensitive, prefix beats word match")
+    let buf = titles("buffer")
+    check(buf.contains("Stream Buffer"), "word prefix inside the title")
+    check(buf.firstIndex(of: "Buffer Size")! < buf.firstIndex(of: "Stream Buffer")!, "title prefix ranks above a later word")
+    check(titles("passthrough").contains("AirPlay Audio"), "keyword match")
+    check(!titles("passthrough", platform: .tv).contains("AirPlay Audio"), "AirPlay Audio is iPhone and iPad only")
+    check(titles("remote", platform: .tv).contains("Remote Control"), "Remote Control page on the TV")
+    check(!titles("remote control", platform: .mobile).contains("Remote Control"), "no Remote Control page on iPhone")
+    check(titles("player").first == "Player", "page name finds the page first")
+    check(titles("player").count > 5, "page name finds the page's rows too")
+    check(titles("max retries", platform: .tv).isEmpty, "Max Retries is not on the TV")
+    check(titles("time format").first == "Time Format", "Appearance row")
+    check(titles("timeformat").isEmpty, "no fuzzy matching on squashed words")
+    check(titles("tmdb").first == "Use TMDB for Movies and TV Shows", "acronym inside a title")
+    check(titles("recommended").first == "Recommended Settings", "the new page is indexed")
+    eq(S.fold("Ünd"), "und", "case and diacritics fold")
+    eq(titles("Pre-Roll").first, "Start Early (Pre-Roll)", "punctuation inside titles")
+    // Multi-word query matched across title and page.
+    check(titles("multiview logos").contains("Show Channel Logos"), "words found across title and keywords")
+    // Role gating.
+    let child: (SettingsDestination) -> Bool = { [.liveTV, .player, .appearance, .about].contains($0) }
+    check(!S.search("dvr", platform: .mobile, isPageVisible: child).contains { $0.page == .dvr }, "a hidden page's rows never show")
+    check(titles("dvr").contains("DVR"), "the DVR page shows when visible")
+    check(titles("buffer size", visible: child) == ["Buffer Size"], "a visible page's rows still show")
+    // Stable order within a rank.
+    let logos = S.search("show channel logos", platform: .tv)
+    eq(logos.map(\.page), [.liveTV, .player], "same title on two pages: index order")
+    // Limit.
+    eq(S.search("s", platform: .mobile, limit: 3).count, 3, "limit")
+}
+
+// MARK: - Index hygiene
+
+do {
+    let all = S.entries
+    eq(Set(all.map(\.id)).count, all.count, "entry ids are unique")
+    for e in all {
+        check(!e.title.isEmpty, "titled entry")
+        check(!e.platforms.isEmpty, "\(e.title) shows somewhere")
+        check(e.page != .search && e.page != .manageProfiles, "\(e.title) lands on a real page")
+    }
+    for d in SettingsDestination.allCases where d != .search && d != .manageProfiles {
+        check(all.contains { $0.isPage && $0.page == d }, "page \(d.rawValue) is indexed")
+        check(!S.pageName(d).isEmpty, "page \(d.rawValue) is named")
+    }
 }
 
 print("\(checks) checks, \(failures) failures")
