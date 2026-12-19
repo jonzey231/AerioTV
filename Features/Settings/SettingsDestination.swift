@@ -34,6 +34,9 @@ enum SettingsDestination: String, Hashable, CaseIterable {
     // Device
     case appearance     = "appearance"
     case general        = "general"
+    /// Recommended Settings: suggestions for the device-local settings
+    /// (DeviceRecommendations). Right after General on every layout.
+    case recommended    = "recommended"
     case remoteControl  = "remote-control"
     case sync           = "sync"
     case syncCategories = "sync-categories"
