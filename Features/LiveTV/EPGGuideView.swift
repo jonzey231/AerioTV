@@ -792,6 +792,9 @@ final class GuideStore: ObservableObject {
                      posterURL: ep.posterURL.isEmpty ? nil : ep.posterURL)
     }
 
+    /// Channels per read once the early batches are on screen (Android GUIDE_CHUNK).
+    nonisolated static let launchChunkChannels = 400
+
     /// True while the launch guide is still being built in batches: the
     /// guide shows "Loading more channels" in its time header.
     @Published private(set) var loadingMoreChannels = false {
@@ -883,9 +886,17 @@ final class GuideStore: ObservableObject {
         // nothing on screen yet, publish the stored guide for the first 60
         // channels in guide order, then the first 300, then (by the full read
         // below) the rest. Never over a guide that is already showing.
-        let batchSlices: [[String]] = programs.isEmpty
-            ? GuideLaunchBatches.slices(order: ChannelStore.shared.channels.map(\.id))
+        let launchOrder: [String] = programs.isEmpty
+            ? GuideLaunchBatches.ordered(order: ChannelStore.shared.channels.map(\.id))
             : []
+        let batchSlices: [[String]] = GuideLaunchBatches.slices(order: launchOrder)
+        // After the batches, a Dispatcharr guide reads the rest by channel,
+        // the rows on screen first (Android 92d173f5): one read of the whole
+        // window took 44 to 160 s on a Chromecast HD and kept every channel
+        // past the batches blank until it ended. Dispatcharr rows are stored
+        // under the channel's own id, so reading by id finds them all; other
+        // sources keep the single full read.
+        let chunkByChannel = ChannelStore.shared.activeServer?.type == .dispatcharrAPI
 
         // Wrap the fetch in a Task that concurrent callers can join
         // via `inFlightLoadTask`. The Task inherits @MainActor from
@@ -966,6 +977,10 @@ final class GuideStore: ObservableObject {
                 // cumulative. A first batch with nothing stored leaves it all
                 // to the full read.
                 var batchShown: [String: [GuideProgram]] = [:]
+                var batchTotal = 0
+                var batchNewest = Date.distantPast
+                var batchRead: [String] = []
+                var batchesComplete = !batchSlices.isEmpty
                 for slice in batchSlices {
                     let ids = slice
                     let batchDescriptor = FetchDescriptor<EPGProgram>(
@@ -979,39 +994,80 @@ final class GuideStore: ObservableObject {
                     let rows: [EPGProgram] = (try? batchContext.fetch(batchDescriptor)) ?? []
                     for ep in rows {
                         batchShown[ep.channelID, default: []].append(GuideStore.guideProgram(from: ep))
+                        if ep.fetchedAt > batchNewest { batchNewest = ep.fetchedAt }
                     }
-                    if batchShown.isEmpty || Task.isCancelled { break }
+                    batchTotal += rows.count
+                    batchRead += slice
+                    if batchShown.isEmpty || Task.isCancelled { batchesComplete = false; break }
                     let snapshot = GuideProgram.dedupedByID(batchShown).dict
                     let published = await self.publishLaunchBatch(snapshot, serverID: serverID)
                     debugLog("📺 GuideStore.loadFromCache: guide batch through \(slice.count) more channel(s), \(snapshot.count) with programs, published=\(published)")
-                    if !published { break }
+                    if !published { batchesComplete = false; break }
                 }
-                batchShown = [:]
-                // Paged read (Apple TV, 2026-09-03): fetching 208k rows in
-                // one call materialised every managed object at once and took
-                // the process from 380 MB to 1.8 GB. Pages of 20k rows, each in
-                // its own context so the objects are released as we go.
                 var dict: [String: [GuideProgram]] = [:]
                 var total = 0
                 var newestFetch = Date.distantPast
-                var offset = 0
-                let pageSize = 20_000
-                while true {
-                    var page = descriptor
-                    page.fetchOffset = offset
-                    page.fetchLimit = pageSize
-                    let rows: [EPGProgram] = autoreleasepool {
-                        let pageContext = ModelContext(container)
-                        return (try? pageContext.fetch(page)) ?? []
+                if batchesComplete, chunkByChannel {
+                    // The rest by channel, screen first. Every row read is
+                    // kept for the return value, so the commit and the steps
+                    // after the cache paint see the whole window. A publish
+                    // by any other path stops the chunk publishes (never
+                    // painted over), not the read.
+                    let chunkStart = Date()
+                    dict = batchShown
+                    total = batchTotal
+                    newestFetch = batchNewest
+                    var publishing = true
+                    var queue = GuideLoadQueue(keys: launchOrder, loaded: batchRead)
+                    while !queue.isEmpty, !Task.isCancelled {
+                        let ids = queue.next(visible: GuideVisibleRows.shared.snapshot(), chunk: GuideStore.launchChunkChannels)
+                        let chunkDescriptor = FetchDescriptor<EPGProgram>(
+                            predicate: #Predicate<EPGProgram> {
+                                $0.serverID == serverID && ids.contains($0.channelID)
+                                    && $0.endTime > windowStart && $0.startTime < windowEnd
+                            },
+                            sortBy: [SortDescriptor(\.startTime)]
+                        )
+                        let chunkContext = ModelContext(container)
+                        let rows: [EPGProgram] = (try? chunkContext.fetch(chunkDescriptor)) ?? []
+                        if rows.isEmpty { continue }
+                        for ep in rows {
+                            dict[ep.channelID, default: []].append(GuideStore.guideProgram(from: ep))
+                            if ep.fetchedAt > newestFetch { newestFetch = ep.fetchedAt }
+                        }
+                        total += rows.count
+                        if publishing {
+                            publishing = await self.publishLaunchBatch(GuideProgram.dedupedByID(dict).dict,
+                                                                       serverID: serverID)
+                        }
                     }
-                    if rows.isEmpty { break }
-                    for ep in rows {
-                        dict[ep.channelID, default: []].append(GuideStore.guideProgram(from: ep))
-                        if ep.fetchedAt > newestFetch { newestFetch = ep.fetchedAt }
+                    debugLog("📺 GuideStore.loadFromCache: guide rest by channel, \(total) programs for \(launchOrder.count) channels in \(Int(Date().timeIntervalSince(chunkStart) * 1000))ms (published=\(publishing))")
+                }
+                batchShown = [:]
+                if !(batchesComplete && chunkByChannel) {
+                    // Paged read (Apple TV, 2026-09-03): fetching 208k rows in
+                    // one call materialised every managed object at once and took
+                    // the process from 380 MB to 1.8 GB. Pages of 20k rows, each in
+                    // its own context so the objects are released as we go.
+                    var offset = 0
+                    let pageSize = 20_000
+                    while true {
+                        var page = descriptor
+                        page.fetchOffset = offset
+                        page.fetchLimit = pageSize
+                        let rows: [EPGProgram] = autoreleasepool {
+                            let pageContext = ModelContext(container)
+                            return (try? pageContext.fetch(page)) ?? []
+                        }
+                        if rows.isEmpty { break }
+                        for ep in rows {
+                            dict[ep.channelID, default: []].append(GuideStore.guideProgram(from: ep))
+                            if ep.fetchedAt > newestFetch { newestFetch = ep.fetchedAt }
+                        }
+                        total += rows.count
+                        offset += rows.count
+                        if rows.count < pageSize { break }
                     }
-                    total += rows.count
-                    offset += rows.count
-                    if rows.count < pageSize { break }
                 }
                 guard total > 0 else { return (nil, false) }
                 // Rows the cache holds twice (overlapping saves before
@@ -6258,6 +6314,8 @@ struct EPGGuideView: View {
                         // across distinct channels.
                         ForEach(channels) { channel in
                             guideRow(for: channel, screenWidth: geo.size.width, focusTargetID: focusTargetID)
+                                // The launch guide reads the rows on screen first.
+                                .onAppear { GuideVisibleRows.shared.note(channel.id) }
                         }
                         #if os(iOS)
                         // iPad bottom pill: the last row scrolls clear of it.
