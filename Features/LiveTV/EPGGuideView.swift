@@ -6995,6 +6995,7 @@ struct EPGGuideView: View {
     // which means this simplification loses no visible behaviour.
     @KeyedAppStorage(LogoCorners.guideStyleKey) private var railGuideStyleRaw = LogoCorners.guideStyleDefault
     @KeyedAppStorage(LogoCorners.guideColorsKey) private var railGuideColorsRaw = LogoCorners.guideColorsDefault
+    private var guideIsBroadcast: Bool { GuideStyle(stored: railGuideStyleRaw) == .broadcast }
     @Environment(\.colorScheme) private var railColorScheme
     /// Channel column fill: Studio's rail layer, else the card color.
     private var guideRailBackground: Color {
@@ -7056,7 +7057,11 @@ struct EPGGuideView: View {
         .focusSection() // each row is a distinct focus region, Down always moves to the next row
         #endif
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.accentPrimary.opacity(0.08)).frame(height: 1)
+            // Broadcast: the gutters between tiles separate the rows, so no
+            // rule runs through them.
+            if !guideIsBroadcast {
+                Rectangle().fill(Color.accentPrimary.opacity(0.08)).frame(height: 1)
+            }
         }
         .onAppear {
             LiveCensus.rowAppeared()
@@ -8376,10 +8381,12 @@ struct EPGGuideView: View {
             }
             }
 
-            // Row bottom border
-            Rectangle().fill(Color.accentPrimary.opacity(0.08))
-                .frame(height: 1)
-                .offset(y: rowHeight / 2 - 0.5)
+            // Row bottom border (Classic only: Broadcast's gutters separate rows)
+            if !guideIsBroadcast {
+                Rectangle().fill(Color.accentPrimary.opacity(0.08))
+                    .frame(height: 1)
+                    .offset(y: rowHeight / 2 - 0.5)
+            }
         }
     }
 
