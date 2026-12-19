@@ -3109,17 +3109,22 @@ struct DispatcharrAPI {
             throw APIError.serverError((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
 
-        // Try {"data": [...]} wrapper (current Dispatcharr format)
-        if let dataWrapper = try? Self.jsonDecoder.decode(DispatcharrDataWrapper<DispatcharrCurrentProgram>.self, from: data) {
-            return dataWrapper.data
+        // Decode once, by shape (Android 18e4a7b2 decodes the grid in one
+        // pass too). The body is tens of MB on a large instance, and up to
+        // three full decode attempts (data wrapper, flat array, DRF results)
+        // cost two wasted passes whenever the first guess missed. The first
+        // non-space byte says which shape it is: `[` a flat array, `{` the
+        // current {"data": [...]} or the DRF {"results": [...]} wrapper.
+        let firstByte = data.first { !($0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D) }
+        if firstByte == UInt8(ascii: "[") {
+            return try decode([DispatcharrCurrentProgram].self, from: data)
         }
-        // Try flat array
-        if let list = try? Self.jsonDecoder.decode([DispatcharrCurrentProgram].self, from: data) {
-            return list
+        let envelope = try decode(DispatcharrGridEnvelope.self, from: data)
+        guard let rows = envelope.data ?? envelope.results else {
+            throw APIError.decodingError(DecodingError.dataCorrupted(
+                .init(codingPath: [], debugDescription: "EPG grid has neither data nor results")))
         }
-        // Try {"results": [...]} DRF wrapper
-        let wrapped = try decode(DispatcharrResultsWrapper<DispatcharrCurrentProgram>.self, from: data)
-        return wrapped.results
+        return rows
     }
 
     /// Fetches every `EPGData` row from `/api/epg/epgdata/` and
@@ -5221,6 +5226,13 @@ struct DispatcharrResultsWrapper<T: Decodable>: Decodable {
 // Wrapper for endpoints that return {"data": [...]} (e.g. /api/epg/grid/)
 struct DispatcharrDataWrapper<T: Decodable>: Decodable {
     let data: [T]
+}
+
+/// The EPG grid's object shapes in one: {"data": [...]} (current Dispatcharr)
+/// or the DRF {"results": [...]} wrapper.
+struct DispatcharrGridEnvelope: Decodable {
+    let data: [DispatcharrCurrentProgram]?
+    let results: [DispatcharrCurrentProgram]?
 }
 
 struct DispatcharrChannelSummary: Decodable, Identifiable {
