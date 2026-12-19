@@ -1133,10 +1133,12 @@ enum GuideStyle: String, CaseIterable {
     #if os(tvOS)
     var cellRadius: CGFloat? { self == .broadcast ? 16 : nil }
     #else
-    var cellRadius: CGFloat? { self == .broadcast ? 10 : nil }
+    var cellRadius: CGFloat? { self == .broadcast ? 8 : nil }
     #endif
-    /// Gap kept around each cell, in points.
-    var cellGap: CGFloat { self == .broadcast ? 2 : 0 }
+    /// iPhone / iPad: gutter each tile keeps on its trailing and bottom edge,
+    /// in points (not scaled by Guide Size). On top of the grid's 1 pt cell
+    /// and row gaps it leaves the tiles a clean 2 pt apart both ways.
+    var cellGap: CGFloat { self == .broadcast ? 1 : 0 }
 }
 
 

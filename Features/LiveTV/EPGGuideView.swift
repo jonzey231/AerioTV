@@ -11863,6 +11863,10 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
     private var viewportWidth: CGFloat = 0
     private var style: GuideCanvasStyle?
     private var palette: GuideCanvasPalette?
+    /// Broadcast gutter on each tile's trailing and bottom edge (0 in Classic).
+    private var gutter: CGFloat { style?.broadcast == true ? GuideStyle.broadcast.cellGap : 0 }
+    /// Height of a cell's tile: the row less the Broadcast bottom gutter.
+    private var cellHeight: CGFloat { max(1, rowHeight - gutter) }
     private weak var scroll: GuideHScroll?
     private var offset: CGFloat
     private var settleWork: DispatchWorkItem?
@@ -12052,14 +12056,14 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
     private func layoutContainer(_ cell: Cell) {
         guard let style, var palette else { return }
         let m = cell.model
-        // Broadcast leaves a small gutter around each cell so the guide reads
-        // as separate rounded tiles. Text is laid out inside the container,
-        // so the container just shrinks by the gap.
-        let gap = style.broadcast ? GuideStyle.broadcast.cellGap : 0
-        cell.container.frame = CGRect(x: m.x - originX + gap, y: gap,
-                                      width: max(1, m.width - 2 * gap), height: rowHeight - 2 * gap)
+        // Broadcast leaves a gutter on each cell's trailing and bottom edge so
+        // the guide reads as separate rounded tiles, the same 2 pt both ways
+        // (the old inset on all four sides was undone horizontally by
+        // layoutPins, leaving 1 pt between cells and 5 pt between rows).
+        cell.container.frame = CGRect(x: m.x - originX, y: 0,
+                                      width: max(1, m.width - gutter), height: cellHeight)
         if style.broadcast, let radius = GuideStyle.broadcast.cellRadius {
-            cell.container.cornerRadius = max(0, min(radius, min(m.width, rowHeight) * LogoCorners.maxRadiusFraction))
+            cell.container.cornerRadius = max(0, min(radius, min(m.width, cellHeight) * LogoCorners.maxRadiusFraction))
             cell.container.cornerCurve = .continuous
             cell.container.borderWidth = 0
         } else {
@@ -12145,7 +12149,7 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
     }
 
     private func textWidth(_ m: GuideCanvasCellModel, clip: CGFloat) -> CGFloat {
-        let visible = m.width + liveExtension(m) - clip
+        let visible = m.width - gutter + liveExtension(m) - clip
         // Lay out for the widest the pinned text can get while the airing
         // cell stays extended, so a drag only crops the bitmap.
         let w = m.isLive ? max(visible, Self.liveMinVisibleWidth) : visible
@@ -12156,7 +12160,7 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
         for cell in cells.values {
             let m = cell.model
             let ext = liveExtension(m)
-            let frameWidth = m.width + ext
+            let frameWidth = max(1, m.width - gutter) + ext
             if cell.container.frame.width != frameWidth {
                 cell.container.frame.size.width = frameWidth
             }
@@ -12166,7 +12170,7 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
             let visibleTextWidth = max(0, frameWidth - clip - 2 * Self.paddingH)
             let shownWidth = min(cell.renderedWidth, visibleTextWidth)
             let frame = CGRect(x: clip + Self.paddingH, y: Self.paddingV,
-                               width: shownWidth, height: max(0, rowHeight - 2 * Self.paddingV))
+                               width: shownWidth, height: max(0, cellHeight - 2 * Self.paddingV))
             if cell.text.frame != frame {
                 cell.text.frame = frame
                 cell.text.masksToBounds = true
@@ -12177,7 +12181,7 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
                 // Bottom-right corner of the cell (Logan 2026-10-07): clear of
                 // the description, which the text layout keeps out of this box.
                 let f = CGRect(x: frameWidth - Self.infoInset - Self.infoSide,
-                               y: rowHeight - Self.infoInset - Self.infoSide,
+                               y: cellHeight - Self.infoInset - Self.infoSide,
                                width: Self.infoSide, height: Self.infoSide)
                 if cell.info.frame != f { cell.info.frame = f }
             }
@@ -12233,7 +12237,7 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
     private func makeSpec(_ m: GuideCanvasCellModel, clip: CGFloat, reserveInfo: Bool) -> GuideCanvasRenderSpec? {
         guard let style, let palette, drawWidth(m) >= Self.minWidthForText else { return nil }
         let width = textWidth(m, clip: clip)
-        let height = rowHeight - 2 * Self.paddingV
+        let height = cellHeight - 2 * Self.paddingV
         guard width >= 4, height > 0 else { return nil }
         let p = m.prog
         let gs = style.guideScale
@@ -12265,8 +12269,8 @@ final class GuideCanvasRowView: UIView, GuideHScrollListener, UIContextMenuInter
         // Info box in text-image coordinates (the image starts at clip + 8).
         var reserve: CGRect? = nil
         if reserveInfo {
-            let boxLeftInCell = m.width - Self.infoInset - Self.infoSide - 4
-            let boxTopInCell = rowHeight - Self.infoInset - Self.infoSide - 2
+            let boxLeftInCell = m.width - gutter - Self.infoInset - Self.infoSide - 4
+            let boxTopInCell = cellHeight - Self.infoInset - Self.infoSide - 2
             let x = boxLeftInCell - (clip + Self.paddingH)
             if x < width { reserve = CGRect(x: max(0, x), y: boxTopInCell - Self.paddingV,
                                             width: width - max(0, x), height: height) }
