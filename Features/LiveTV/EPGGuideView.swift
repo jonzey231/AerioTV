@@ -779,6 +779,17 @@ final class GuideStore: ObservableObject {
 
     private var fillerCleanupRunning = false
 
+    /// Below this much free space the filler cleanup stops (Android FILLER_MIN_FREE_BYTES).
+    nonisolated static let fillerCleanupMinFreeBytes: Int64 = 300 * 1024 * 1024
+
+    /// Free space on the volume that holds the app's data, or nil when unreadable.
+    nonisolated static func freeDiskBytes() -> Int64? {
+        let url = URL.applicationSupportDirectory
+        guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+              let free = values.volumeAvailableCapacity else { return nil }
+        return Int64(free)
+    }
+
     /// One-time removal of the filler earlier builds stored (see
     /// `StandardFiller`), from the resident map first so no later save writes
     /// it back, then from disk a batch of channel names at a time behind the
@@ -814,6 +825,14 @@ final class GuideStore: ObservableObject {
         let titles = Array(Set(names.values.filter { !$0.isEmpty }))
         var removed = 0
         for first in stride(from: 0, to: titles.count, by: StandardFiller.namesPerBatch) {
+            // Each save of a shrinking store needs room for its journal. One
+            // large Android pass failed with SQLITE_FULL on an 862 MB cache
+            // with 778 MB free (6a996c52): below 300 MB free the cleanup stops
+            // and carries on at a later launch (not marked done).
+            if let free = Self.freeDiskBytes(), free < Self.fillerCleanupMinFreeBytes {
+                debugLog("[GUIDE] filler cleanup paused: \(free / 1_048_576) MB free (needs \(Self.fillerCleanupMinFreeBytes / 1_048_576)); removed \(removed) so far, resumes at a later launch")
+                return
+            }
             let batch = Array(titles[first..<min(first + StandardFiller.namesPerBatch, titles.count)])
             let deleted: Int? = await EPGCacheWriteGate.shared.run("filler cleanup") {
                 let ctx = ModelContext(container)
