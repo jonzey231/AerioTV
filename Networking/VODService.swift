@@ -2469,6 +2469,34 @@ final class TMDBArtCache: ObservableObject {
         scheduleSave()
     }
 
+    /// True, logged once per pass, when the catalog walk must stop because
+    /// `key` would need a new slot in a full cache (see TMDBArtCapacity).
+    private func cacheFull(for key: String, kind: String) -> Bool {
+        guard TMDBArtCapacity.walkMustStop(isCached: entries[key] != nil,
+                                           cachedCount: entries.count, max: Self.maxEntries) else { return false }
+        debugLog("[TMDB-ART] enrich \(kind): cache full (\(entries.count) titles), the rest of the catalog resolves as it comes on screen")
+        return true
+    }
+
+    /// Re-stamp the shown titles that already have art, at most once a day
+    /// each, so pruning keeps them ahead of titles nobody has looked at.
+    private func restampShown(_ shown: [VODDisplayItem]) {
+        let now = Date()
+        var restamped = 0
+        for item in shown {
+            let k = Self.key(for: item)
+            guard var e = entries[k],
+                  TMDBArtCapacity.needsRestamp(hasPoster: !e.poster.isEmpty, at: e.at, now: now) else { continue }
+            e.at = now
+            entries[k] = e
+            restamped += 1
+        }
+        if restamped > 0 {
+            dirty = true
+            scheduleSave()
+        }
+    }
+
     /// Catalog-paged variant of `enrich`. The VOD catalog no longer fits in
     /// memory, so the art pass walks it with a keyset query a few hundred
     /// rows at a time and resolves each page before asking for the next.
@@ -2478,6 +2506,7 @@ final class TMDBArtCache: ObservableObject {
         loadIfNeeded()
         let kindKey = isMovie ? "movie" : "series"
         enrichTasks[kindKey]?.cancel()
+        restampShown(priority)
         let kind: VODItemType = isMovie ? .movie : .series
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         debugLog("[TMDB-ART] enrich \(kindKey): walking the catalog a page at a time")
@@ -2488,7 +2517,7 @@ final class TMDBArtCache: ObservableObject {
             var page = priority
             var pageIsPriority = true
             var morePages = true
-            while !Task.isCancelled {
+            walk: while !Task.isCancelled {
                 if page.isEmpty {
                     guard morePages else { break }
                     let next = await VODCatalogStore.shared.artPage(
@@ -2507,6 +2536,7 @@ final class TMDBArtCache: ObservableObject {
                     let k = Self.key(for: item)
                     guard seen.insert(k).inserted else { continue }
                     if let e = entries[k], !(e.poster.isEmpty && e.at < cutoff) { continue }
+                    if !batchIsPriority, cacheFull(for: k, kind: kindKey) { break walk }
                     await holdForPlayback(kindKey, isPriority: batchIsPriority)
                     guard !Task.isCancelled else { return }
                     if let e = await TMDBService.lookupArt(title: item.tmdbSearchTitle, isMovie: isMovie, apiKey: apiKey) {
