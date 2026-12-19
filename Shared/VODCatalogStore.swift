@@ -26,6 +26,16 @@ import SQLite3
 // about 180 rows by primary key on the calling thread when a window is
 // missed; `VODWindowList` prefetches ahead of the scroll so that path is
 // rare (a rail jump, the first frame of a new list).
+
+/// Set when a page that asked for a long catalog walk is gone, so the walk stops
+/// instead of holding the catalog queue until it finishes.
+final class ScanStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var stopped: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    func stop() { lock.lock(); flag = true; lock.unlock() }
+}
+
 final class VODCatalogStore: @unchecked Sendable {
 
     static let shared = VODCatalogStore()
@@ -197,7 +207,8 @@ final class VODCatalogStore: @unchecked Sendable {
     }
 
     /// Prepare, bind, and call `row` for every result row.
-    private func query(_ sql: String, _ values: [Bound] = [], row: (OpaquePointer) -> Void) {
+    /// `stop`, when given, ends the walk early: the page that asked has gone away.
+    private func query(_ sql: String, _ values: [Bound] = [], stop: ScanStop? = nil, row: (OpaquePointer) -> Void) {
         guard let db else { return }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -206,7 +217,12 @@ final class VODCatalogStore: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         bind(stmt, values)
-        while sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+        var seen = 0
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            seen += 1
+            if let stop, seen & 255 == 0, stop.stopped { return }
+            row(stmt)
+        }
     }
 
     private func text(_ stmt: OpaquePointer, _ col: Int32) -> String? {
@@ -608,7 +624,8 @@ final class VODCatalogStore: @unchecked Sendable {
     /// roughly 3 MB here instead of the gigabytes the mapped item array
     /// needed. Always off the main actor.
     func buildLibrary(_ q: VODCatalogQuery) async -> VODWindowList {
-        let list = await offMain { [weak self] () -> VODWindowList in
+        let stop = ScanStop()
+        let list = await withTaskCancellationHandler { await offMain { [weak self] () -> VODWindowList in
             guard let self, self.ensureOpen() != nil else { return VODWindowList.empty }
             let k = self.kindCode(q.kind)
             var sql = "SELECT id, bucket FROM vod_title WHERE playlistKey = ? AND kind = ?"
@@ -642,13 +659,13 @@ final class VODCatalogStore: @unchecked Sendable {
             var buckets: [UInt8] = []
             ids.reserveCapacity(4096)
             buckets.reserveCapacity(4096)
-            self.query(sql, args) { stmt in
+            self.query(sql, args, stop: stop) { stmt in
                 ids.append(sqlite3_column_int64(stmt, 0))
                 let b = self.text(stmt, 1)?.utf8.first ?? UInt8(ascii: "#")
                 buckets.append(b)
             }
             return VODWindowList(store: self, rowIDs: ids, buckets: buckets)
-        }
+        } } onCancel: { stop.stop() }
         // Warm the first screens so the first frame never reads on main.
         if !list.isEmpty { await offMain { [weak self] in self?.loadWindow(rowIDs: list.rowIDs, around: 0) } }
         return list
