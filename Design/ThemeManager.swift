@@ -13,6 +13,7 @@ enum AppTheme: String, CaseIterable, Codable {
     case lavender    = "lavender"      // Purple/violet
     case monochrome  = "monochrome"    // Pure greyscale
     case light       = "light"         // Neutral low-chroma palette that reads on white
+    case primetime   = "primetime"     // Charcoal + azure: made for the Broadcast guide style
     case custom      = "custom"        // Derived from one user color (CustomThemePalette)
 
     var displayName: String {
@@ -24,6 +25,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return "Lavender"
         case .monochrome:  return "Monochrome"
         case .light:       return "Slate"
+        case .primetime:   return "Primetime"
         case .custom:      return "Custom"
         }
     }
@@ -39,6 +41,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "A78BFA")
         case .monochrome:  return Color(hex: "E2E8F0")
         case .light:       return Color(hex: "3E9EAC")   // teal-grey, legible on the neutral dark ground
+        case .primetime:   return Color(hex: "5BA8F0")
         }
     }
 
@@ -52,6 +55,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "8B5CF6")
         case .monochrome:  return Color(hex: "94A3B8")
         case .light:       return Color(hex: "2B7A86")
+        case .primetime:   return Color(hex: "3B86D6")
         }
     }
 
@@ -66,6 +70,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "0C0A12")
         case .monochrome:  return Color(hex: "0A0A0A")
         case .light:       return Color(hex: "0E1518")   // neutral slate-black
+        case .primetime:   return Color(hex: "0E1116")
         }
     }
 
@@ -79,6 +84,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "130F1E")
         case .monochrome:  return Color(hex: "111111")
         case .light:       return Color(hex: "17211F")
+        case .primetime:   return Color(hex: "171C24")
         }
     }
 
@@ -95,13 +101,14 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "F7F5FC")
         case .monochrome:  return Color(hex: "F5F5F5")
         case .light:       return Color(hex: "F6F8FA")
+        case .primetime:   return Color(hex: "F4F6F8")
         }
     }
 
     var lightCardBackground: Color {
         switch self {
         case .aerio, .midnight, .sunset, .forest,
-             .lavender, .monochrome, .light, .custom:
+             .lavender, .monochrome, .light, .primetime, .custom:
             return Color(hex: "FFFFFF")
         }
     }
@@ -122,6 +129,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "7C3AED")
         case .monochrome:  return Color(hex: "475569")   // slate (pale grey is invisible on white)
         case .light:       return Color(hex: "2B7A86")   // neutral teal-grey, reads on white
+        case .primetime:   return Color(hex: "1D68C4")
         }
     }
 
@@ -135,6 +143,7 @@ enum AppTheme: String, CaseIterable, Codable {
         case .lavender:    return Color(hex: "6D28D9")
         case .monochrome:  return Color(hex: "334155")
         case .light:       return Color(hex: "1F5A64")
+        case .primetime:   return Color(hex: "17509A")
         }
     }
 }
@@ -262,7 +271,7 @@ final class ThemeManager: ObservableObject, @unchecked Sendable {
     }
 
     private init() {
-        selectedTheme    = AppTheme(rawValue: storedTheme) ?? .aerio
+        selectedTheme    = ThemeManager.displayed(AppTheme(rawValue: storedTheme) ?? .aerio)
         liquidGlassStyle = LiquidGlassStyle(rawValue: storedGlassStyle) ?? .tinted
         // Absent stored value resolves to .dark, the single most important
         // upgrade-safety property (existing users must not flip to light).
@@ -297,7 +306,7 @@ final class ThemeManager: ObservableObject, @unchecked Sendable {
         // profile's theme (iPad 2026-11-03: Jordan's lavender after the
         // switch back to Logan).
         let ud = UserDefaults.standard
-        let t = AppTheme(rawValue: ud.string(forKey: "selectedTheme") ?? "") ?? .aerio
+        let t = ThemeManager.displayed(AppTheme(rawValue: ud.string(forKey: "selectedTheme") ?? "") ?? .aerio)
         if t != selectedTheme { selectedTheme = t }
         let g = LiquidGlassStyle(rawValue: ud.string(forKey: "liquidGlassStyle") ?? "") ?? .tinted
         if g != liquidGlassStyle { liquidGlassStyle = g }
@@ -328,8 +337,39 @@ final class ThemeManager: ObservableObject, @unchecked Sendable {
 
     func setTheme(_ theme: AppTheme) {
         useCustomAccent = false   // Preset selection always overrides a custom accent
+        // A theme picked here (AerioTV included) wins over Broadcast's Primetime.
+        UserDefaults.standard.removeObject(forKey: ThemeManager.broadcastPrimetimeKey)
         selectedTheme   = theme
         storedTheme     = theme.rawValue
+    }
+
+    /// Device-local (not in SyncItemCatalog): the Broadcast guide style shows
+    /// Primetime, the palette it is designed around, over the AerioTV default.
+    static let broadcastPrimetimeKey = "guide.broadcastPrimetime"
+
+    /// The theme this device draws with. `selectedTheme` holds it; the synced
+    /// "selectedTheme" default keeps the user's own choice. Broadcast shows
+    /// Primetime when it was turned on while the theme was still the untouched
+    /// AerioTV default, without writing the synced theme (that changed every
+    /// device the user owns).
+    static func displayed(_ stored: AppTheme) -> AppTheme {
+        let ud = UserDefaults.standard
+        let broadcast = GuideStyle(stored: ud.string(forKey: LogoCorners.guideStyleKey) ?? LogoCorners.guideStyleDefault) == .broadcast
+        return broadcast && stored == .aerio && ud.bool(forKey: broadcastPrimetimeKey) ? .primetime : stored
+    }
+
+    /// Settings > Live TV > Guide Style changed. Turning Broadcast on while the
+    /// theme is still the AerioTV default makes this device show Primetime;
+    /// either way the shown theme follows the new style.
+    @MainActor
+    func guideStyleDidChange(to raw: String) {
+        let ud = UserDefaults.standard
+        if GuideStyle(stored: raw) == .broadcast {
+            let stored = ud.string(forKey: "selectedTheme")
+            if stored == nil || stored == AppTheme.aerio.rawValue { ud.set(true, forKey: ThemeManager.broadcastPrimetimeKey) }
+        }
+        let t = ThemeManager.displayed(AppTheme(rawValue: ud.string(forKey: "selectedTheme") ?? "") ?? .aerio)
+        if t != selectedTheme { selectedTheme = t }
     }
 
     /// Sets the Custom theme's base color from a hex string (with or
