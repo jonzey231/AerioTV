@@ -1,0 +1,123 @@
+{
+  "about": "Shared media server test cases for the synced setup: the data of the Dispatcharr Sync `mediaServers` category (and Android's Drive file media_servers.v1.json). The same file is in AerioTV-Android (app/src/test/resources/media-server), AerioTV-Roku (tests/fixtures/media-server) and AerioTV-Apple (Scripts/media-server-tests/fixtures). Change all three together. Times are epoch milliseconds, larger than 32 bits on purpose. All tokens are made up. `reads` cases: what an app reads from one document; a null expectation means 'not set'. `merges` cases: two documents from two devices, the newer change of each part wins and the order does not matter; `expect` is read from the result. `tolerance` cases: malformed or future documents that must never break an app; reading them must not throw and must give `expect`. An app that does not read a part (Roku only reads some) skips that field. An app that does not yet agree lists the case name as a known difference in its own test, with a reason.",
+  "version": 1,
+  "reads": [
+    {
+      "name": "full setup",
+      "doc": {
+        "plex": { "serverId": "srv-1", "serverName": "Basement", "libraries": ["2", "1"], "changedAt": 1766000000000 },
+        "seerr": { "url": "https://requests.example.test", "changedAt": 1766000000000 },
+        "notifyReady": { "on": true, "changedAt": 1766000000000 },
+        "playlistWatch": { "on": false, "changedAt": 1766000000000 },
+        "perProfile": { "on": true, "changedAt": 1766000000000 }
+      },
+      "expect": { "plexServerId": "srv-1", "plexServerName": "Basement", "plexLibraries": ["1", "2"], "seerrUrl": "https://requests.example.test", "notifyReady": true, "playlistWatch": false, "perProfile": true }
+    },
+    {
+      "name": "all libraries is no library list",
+      "doc": { "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 } },
+      "expect": { "plexServerId": "srv-1", "plexServerName": "Basement", "plexLibraries": null, "seerrUrl": null, "notifyReady": null, "playlistWatch": null, "perProfile": null }
+    },
+    {
+      "name": "removed parts read as not set",
+      "doc": {
+        "plex": { "removed": true, "changedAt": 1766000000500 },
+        "seerr": { "removed": true, "changedAt": 1766000000500 }
+      },
+      "expect": { "plexServerId": null, "plexServerName": null, "plexLibraries": null, "seerrUrl": null, "notifyReady": null, "playlistWatch": null, "perProfile": null }
+    },
+    {
+      "name": "empty document",
+      "doc": {},
+      "expect": { "plexServerId": null, "plexServerName": null, "plexLibraries": null, "seerrUrl": null, "notifyReady": null, "playlistWatch": null, "perProfile": null }
+    },
+    {
+      "name": "blank server id is no server",
+      "doc": { "plex": { "serverId": "  ", "serverName": "Basement", "changedAt": 1766000000000 } },
+      "expect": { "plexServerId": null, "plexServerName": null, "plexLibraries": null, "seerrUrl": null, "notifyReady": null, "playlistWatch": null, "perProfile": null }
+    }
+  ],
+  "merges": [
+    {
+      "name": "newer part wins, part by part",
+      "a": {
+        "plex": { "serverId": "srv-old", "serverName": "Old", "changedAt": 1766000000000 },
+        "seerr": { "url": "https://new.example.test", "changedAt": 1766000009000 }
+      },
+      "b": {
+        "plex": { "serverId": "srv-new", "serverName": "New", "changedAt": 1766000005000 },
+        "seerr": { "url": "https://old.example.test", "changedAt": 1766000001000 }
+      },
+      "expect": { "plexServerId": "srv-new", "plexServerName": "New", "seerrUrl": "https://new.example.test" }
+    },
+    {
+      "name": "a disconnect that is newer stays disconnected",
+      "a": { "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 } },
+      "b": { "plex": { "removed": true, "changedAt": 1766000000001 } },
+      "expect": { "plexServerId": null, "plexServerName": null, "seerrUrl": null }
+    },
+    {
+      "name": "a reconnect after a disconnect wins",
+      "a": { "plex": { "removed": true, "changedAt": 1766000000000 } },
+      "b": { "plex": { "serverId": "srv-2", "serverName": "Attic", "changedAt": 1766000000001 } },
+      "expect": { "plexServerId": "srv-2", "plexServerName": "Attic", "seerrUrl": null }
+    },
+    {
+      "name": "parts only one side has are kept",
+      "a": { "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 } },
+      "b": { "seerr": { "url": "https://requests.example.test", "changedAt": 1700000000000 } },
+      "expect": { "plexServerId": "srv-1", "plexServerName": "Basement", "seerrUrl": "https://requests.example.test" }
+    },
+    {
+      "name": "changes more than 32 bits apart in milliseconds",
+      "a": { "seerr": { "url": "https://later.example.test", "changedAt": 4294967296001 } },
+      "b": { "seerr": { "url": "https://earlier.example.test", "changedAt": 4294967296000 } },
+      "expect": { "seerrUrl": "https://later.example.test" }
+    }
+  ],
+  "tolerance": [
+    {
+      "name": "a part this version does not know is ignored",
+      "doc": {
+        "jellyfin": { "serverId": "jf-1", "changedAt": 1766000000000, "somethingNew": [1, 2, 3] },
+        "seerr": { "url": "https://requests.example.test", "changedAt": 1766000000000, "futureField": { "x": 1 } }
+      },
+      "expect": { "plexServerId": null, "seerrUrl": "https://requests.example.test", "perProfile": null }
+    },
+    {
+      "name": "strings where flags are expected",
+      "doc": {
+        "plex": { "removed": "true", "changedAt": 1766000000000 },
+        "perProfile": { "on": "true", "changedAt": 1766000000000 }
+      },
+      "expect": { "plexServerId": null, "seerrUrl": null, "perProfile": true }
+    },
+    {
+      "name": "numbers as strings",
+      "doc": { "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": "1766000000000" } },
+      "expect": { "plexServerId": "srv-1", "seerrUrl": null, "perProfile": null }
+    },
+    {
+      "name": "parts of the wrong type are ignored",
+      "doc": {
+        "plex": "not an object",
+        "seerr": 42,
+        "perProfile": [true]
+      },
+      "expect": { "plexServerId": null, "seerrUrl": null, "perProfile": null }
+    },
+    {
+      "name": "a library list of the wrong type is no list",
+      "doc": { "plex": { "serverId": "srv-1", "serverName": "Basement", "libraries": "1,2", "changedAt": 1766000000000 } },
+      "expect": { "plexServerId": "srv-1", "plexLibraries": null, "seerrUrl": null, "perProfile": null }
+    },
+    {
+      "name": "a Plex sign-in beside the setup is not part of it",
+      "doc": {
+        "plexAccount": { "token": "fake-token-not-real", "name": "Someone", "changedAt": 1766000000000 },
+        "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 }
+      },
+      "expect": { "plexServerId": "srv-1", "seerrUrl": null, "perProfile": null }
+    }
+  ]
+}

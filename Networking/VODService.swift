@@ -2556,3 +2556,177 @@ final class TMDBArtCache: ObservableObject {
         }
     }
 }
+
+// MARK: - TMDB keyword discovery (seasonal Collections)
+
+extension TMDBService {
+
+    private struct KeywordSearchResponse: Decodable {
+        let results: [Hit]?
+        struct Hit: Decodable {
+            let id: Int?
+            let name: String?
+        }
+    }
+
+    private struct DiscoverResponse: Decodable {
+        let results: [Row]?
+        let totalPages: Int?
+        struct Row: Decodable { let id: Int? }
+        enum CodingKeys: String, CodingKey {
+            case results
+            case totalPages = "total_pages"
+        }
+    }
+
+    /// Successful lookups only, keyed by the sorted keyword list. A failed or
+    /// cancelled walk is never stored, so it retries next time.
+    /// Kept in memory and on disk for a week. Walking TMDB for a holiday's tags takes about
+    /// 15 s on a TV (up to 80 pages), and an in-memory copy paid that on every launch.
+    private final class KeywordCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String: Set<String>] = [:]
+        static let maxAge: TimeInterval = 7 * 24 * 60 * 60
+
+        private func file(_ key: String) -> URL {
+            let dir = AppCacheDirectory.url.appendingPathComponent("tmdb-keywords", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let safe = String(key.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "_" })
+            return dir.appendingPathComponent(String(safe.prefix(120)) + ".txt")
+        }
+
+        func get(_ key: String) -> Set<String>? {
+            lock.lock(); defer { lock.unlock() }
+            if let hit = storage[key] { return hit }
+            let url = file(key)
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let modified = attrs[.modificationDate] as? Date,
+                  Date().timeIntervalSince(modified) < Self.maxAge,
+                  let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            let ids = Set(text.split(separator: "\n").map(String.init).filter { !$0.isEmpty })
+            guard !ids.isEmpty else { return nil }
+            storage[key] = ids
+            return ids
+        }
+
+        func set(_ key: String, _ value: Set<String>) {
+            lock.lock(); defer { lock.unlock() }
+            storage[key] = value
+            guard !value.isEmpty else { return }
+            try? value.sorted().joined(separator: "\n").write(to: file(key), atomically: true, encoding: .utf8)
+        }
+    }
+    private static let keywordCache = KeywordCache()
+
+    /// TMDB movie ids tagged with ANY of `names` (a holiday's keywords).
+    ///
+    /// Each name is resolved by EXACT match via `/search/keyword` (the search
+    /// is fuzzy, and e.g. "easter" would otherwise land on "easter island");
+    /// names TMDB does not have are skipped. The resolved ids are OR-combined
+    /// into one `/discover/movie` query (`with_keywords=1|2|3`) and paged by
+    /// popularity, up to `maxPages` pages (20 titles each), in parallel
+    /// batches of 8. Returns an empty set when nothing resolves.
+    static func movieIDs(forKeywords names: [String], apiKey: String, maxPages: Int = 80) async -> Set<String> {
+        let wanted = names.map { $0.lowercased() }.filter { !$0.isEmpty }
+        guard !wanted.isEmpty else { return [] }
+        let cacheKey = wanted.sorted().joined(separator: "|")
+        if let hit = keywordCache.get(cacheKey) { return hit }
+
+        // 1. Exact-name keyword ids.
+        var keywordIDs: [Int] = []
+        await withTaskGroup(of: Int?.self) { group in
+            for name in wanted {
+                group.addTask {
+                    guard let req = makeRequest(path: "/search/keyword",
+                                                queryItems: [URLQueryItem(name: "query", value: name)],
+                                                key: apiKey),
+                          let (data, resp) = try? await session.data(for: req),
+                          let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                          let decoded = try? JSONDecoder().decode(KeywordSearchResponse.self, from: data)
+                    else { return nil }
+                    return decoded.results?.first { $0.name?.lowercased() == name }?.id
+                }
+            }
+            for await id in group { if let id { keywordIDs.append(id) } }
+        }
+        guard !keywordIDs.isEmpty, !Task.isCancelled else { return [] }
+        let joined = keywordIDs.sorted().map(String.init).joined(separator: "|")
+
+        // 2. Discover, paged.
+        func page(_ n: Int) async -> DiscoverResponse? {
+            guard let req = makeRequest(path: "/discover/movie", queryItems: [
+                URLQueryItem(name: "with_keywords", value: joined),
+                URLQueryItem(name: "sort_by", value: "popularity.desc"),
+                URLQueryItem(name: "include_adult", value: "false"),
+                URLQueryItem(name: "page", value: String(n)),
+            ], key: apiKey),
+                  let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse, http.statusCode == 200
+            else { return nil }
+            return try? JSONDecoder().decode(DiscoverResponse.self, from: data)
+        }
+
+        var ids = Set<String>()
+        guard let first = await page(1) else { return [] }
+        for row in first.results ?? [] { if let id = row.id { ids.insert(String(id)) } }
+        let lastPage = min(first.totalPages ?? 1, maxPages)
+        var complete = true
+        var next = 2
+        let batch = 8
+        while next <= lastPage, !Task.isCancelled {
+            let upper = min(next + batch - 1, lastPage)
+            var results: [DiscoverResponse?] = []
+            await withTaskGroup(of: DiscoverResponse?.self) { group in
+                for n in next...upper { group.addTask { await page(n) } }
+                for await r in group { results.append(r) }
+            }
+            for r in results {
+                guard let r else { complete = false; continue }
+                for row in r.results ?? [] { if let id = row.id { ids.insert(String(id)) } }
+            }
+            next = upper + 1
+        }
+        if complete, !Task.isCancelled { keywordCache.set(cacheKey, ids) }
+        debugLog("🎄 TMDB keywords \(wanted) -> \(keywordIDs.count) resolved, \(ids.count) movies")
+        return ids
+    }
+}
+
+// MARK: - Browse tile art (studio and network logos, collection backdrops)
+
+extension TMDBService {
+    /// One GET with the user's key as its credential (bearer or api_key, as makeRequest picks).
+    /// Nil on any failure. Nothing here logs the request, which carries the key.
+    private static func browseArtData(_ path: String, _ query: [URLQueryItem] = [], apiKey: String) async -> Data? {
+        guard let req = makeRequest(path: path, queryItems: query, key: apiKey),
+              let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        return data
+    }
+
+    /// A studio's (/company) or network's (/network) logo at w300, or nil.
+    static func browseLogoURL(brandID: Int, isStudio: Bool, apiKey: String) async -> String? {
+        guard let data = await browseArtData("/\(isStudio ? "company" : "network")/\(brandID)", apiKey: apiKey) else { return nil }
+        return BrowseArtParse.logoURL(data)
+    }
+
+    /// The w780 backdrop of the most popular movie tagged with any of `keywords`, each resolved by
+    /// exact name, or nil.
+    static func browseBackdropURL(keywords: [String], apiKey: String) async -> String? {
+        var ids: [Int] = []
+        for name in keywords {
+            guard !Task.isCancelled else { return nil }
+            guard let data = await browseArtData("/search/keyword", [URLQueryItem(name: "query", value: name)], apiKey: apiKey),
+                  let id = BrowseArtParse.keywordID(data, name: name) else { continue }
+            ids.append(id)
+        }
+        guard !ids.isEmpty, let data = await browseArtData("/discover/movie", [
+            // URLComponents sends the "|" as %7C: any of the keywords.
+            URLQueryItem(name: "with_keywords", value: ids.map(String.init).joined(separator: "|")),
+            URLQueryItem(name: "include_adult", value: "false"),
+            URLQueryItem(name: "sort_by", value: "popularity.desc"),
+            URLQueryItem(name: "page", value: "1"),
+        ], apiKey: apiKey) else { return nil }
+        return BrowseArtParse.backdropURL(data)
+    }
+}

@@ -1,0 +1,6 @@
+{"id": 900204, "name": "The Lighthouse Files", "firstAirDate": "2024-05-01", "posterPath": "/poster-900204.png", "voteAverage": 8.2,
+ "seasons": [{"seasonNumber": 0, "name": "Specials"}, {"seasonNumber": 3, "name": "Season 3"}, {"seasonNumber": 1, "name": "Season 1"}, {"seasonNumber": 2, "name": "Season 2"}],
+ "mediaInfo": {"id": 100204, "tmdbId": 900204, "status": 4,
+   "seasons": [{"seasonNumber": 1, "status": 5}, {"seasonNumber": 2, "status": 7}, {"seasonNumber": 3, "status": 2}],
+   "requests": [{"status": 2, "seasons": [{"seasonNumber": 2}]}]},
+ "nextEpisodeToAir": {"airDate": "2026-12-23", "seasonNumber": 3, "episodeNumber": 3}}

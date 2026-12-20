@@ -301,7 +301,9 @@ enum DsyncLocal {
     static func watchlist(_ playlistId: String) -> [WatchlistEntry] {
         guard let ctx = WatchlistManager.modelContext else { return [] }
         let all = (try? ctx.fetch(FetchDescriptor<WatchlistEntry>())) ?? []
-        return all.filter { $0.serverID == nil || $0.serverID == playlistId }
+        // Titles only the media server has are never rows, and a pull never removes them (ServerOnlyMarks).
+        return ServerOnlyMarks.shareable(all, vodID: { $0.vodID }, serverID: { $0.serverID })
+            .filter { $0.serverID == nil || $0.serverID == playlistId }
     }
 
     /// A local (type, id) as a schema row, or nil when the id is not an integer.
@@ -341,7 +343,7 @@ enum DsyncLocal {
 
     /// Hidden titles of the playlist: (type, id, hiddenAt).
     static func hiddenTitles(_ playlistId: String) -> [(String, String, Date)] {
-        (HiddenVODStore.shared.entries[playlistId] ?? [:]).compactMap { k, e in
+        (ServerOnlyMarks.shareableHidden(HiddenVODStore.shared.entries)[playlistId] ?? [:]).compactMap { k, e in
             guard e.hidden else { return nil }
             let parts = k.split(separator: "|", maxSplits: 1).map(String.init)
             return parts.count == 2 ? (parts[0], parts[1], e.updatedAt) : nil
@@ -495,6 +497,12 @@ enum DsyncLocal {
         case .tmdbKey: return SHA256.hash(data: Data(tmdbKey().utf8)).map { String(format: "%02x", $0) }.joined()
         case .collections: return collections().map { "\($0.id)|\($0.name)|\($0.placement.rawValue)|\($0.memberIDs)" }.joined(separator: ",")
         case .profiles: return ""
+        case .mediaServers: return MediaSharedStore.signature()
         }
     }
+
+    /// The media server setup as the wire object and back (schema section 4.14).
+    static func mediaDoc(_ o: DsyncObject) -> SharedSetup.Doc { MediaSyncWire.doc(o) }
+
+    static func mediaObject(_ doc: SharedSetup.Doc) -> DsyncObject? { MediaSyncWire.object(doc) }
 }

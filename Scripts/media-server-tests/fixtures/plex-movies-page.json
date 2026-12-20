@@ -1,0 +1,9 @@
+{"MediaContainer": {"size": 2, "totalSize": 8, "offset": 0, "Metadata": [
+  {"ratingKey": "107", "key": "/library/metadata/107", "type": "movie", "title": "The Long Weekend", "year": 2020,
+   "summary": "The Long Weekend is made-up test data (Comedy).", "thumb": "/library/metadata/107/thumb/1",
+   "duration": 7070000, "addedAt": 1765900000, "Guid": [{"id": "imdb://tt0000107"}, {"id": "tmdb://900107"}],
+   "Media": [{"Part": [{"key": "/library/parts/107/file.mp4"}]}]},
+  {"ratingKey": "102", "key": "/library/metadata/102", "type": "movie", "title": "Northern Static", "year": 2023,
+   "thumb": "/library/metadata/102/thumb/1", "duration": 7020000, "viewOffset": 1800000, "lastViewedAt": 1765913600,
+   "addedAt": 1765970000, "Guid": [{"id": "tmdb://900102"}], "Media": [{"Part": [{"key": "/library/parts/102/file.mp4"}]}]}
+]}}

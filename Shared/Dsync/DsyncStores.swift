@@ -69,10 +69,13 @@ final class DsyncStateStore {
 
     /// A saved copy holds the TMDB key only as its digest (DsyncSecretCache);
     /// a read puts this device's key back when it matches.
+    private static let plexSecretKey = "mediaserver.plex.synced."
+
     func object(_ k: String) -> DsyncObject? {
         guard let data = try? Data(contentsOf: file(k)),
               let o = DsyncJSONParser.parse(data)?.asObject else { return nil }
-        return DsyncSecretCache.restore(o, name: k) { TMDBPosters.loadAPIKey().trimmingCharacters(in: .whitespacesAndNewlines) }
+        let opened = DsyncPlexSecret.restore(o) { KeychainHelper.load(key: Self.plexSecretKey + $0) }
+        return DsyncSecretCache.restore(opened, name: k) { TMDBPosters.loadAPIKey().trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     func setObject(_ k: String, _ o: DsyncObject?) {
@@ -81,7 +84,9 @@ final class DsyncStateStore {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        let stored = DsyncSecretCache.redact(o, name: k)
+        let stored = DsyncPlexSecret.redact(DsyncSecretCache.redact(o, name: k)) {
+            _ = KeychainHelper.save($1, for: Self.plexSecretKey + $0)
+        }
         do { try Data(DsyncJSONEncoder.encode(stored).utf8).write(to: url, options: .atomic) } catch {
             debugLog("[DSYNC] state write failed: \(type(of: error))")
         }

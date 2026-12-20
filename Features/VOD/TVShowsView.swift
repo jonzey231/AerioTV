@@ -286,7 +286,7 @@ struct TVShowsView: View {
             ForEach(items.startIndex..<items.endIndex, id: \.self) { index in
                 let item = items[index]
                 NavigationLink(value: item) {
-                    VODPosterCard(item: item, headers: dispatcharrHeaders)
+                    VODPosterCard(item: item, headers: dispatcharrHeaders, badge: MediaServerManager.shared.posterBadge(item))
                 }
                 #if os(tvOS)
                 .buttonStyle(TVCardButtonStyle())
@@ -604,7 +604,8 @@ struct TVShowsView: View {
                     // their data or images are shown, so it rides under the
                     // library grid as well as on the detail page. Appended
                     // only: no focus or scroll behavior changes.
-                    if TMDBPosters.isEnabled {
+                    // Under titles only, not under a spinner or an empty grid.
+                    if TMDBPosters.isEnabled && showsCount > 0 {
                         TMDBAttributionView(style: .long)
                             .padding(.horizontal, 16)
                             .padding(.bottom, 24)

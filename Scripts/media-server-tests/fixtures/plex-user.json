@@ -1,0 +1,1 @@
+{"id": 1, "uuid": "mock-user", "username": "testuser", "title": "Test Account", "friendlyName": "Test Account", "subscription": {"active": true, "status": "Active", "plan": "lifetime"}}

@@ -391,6 +391,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // assume the isolation and seed the at-rest mask for this idiom.
         MainActor.assumeIsolated {
             AppOrientationLock.syncBase()
+            // Requested titles that become ready while the app is closed (Media Server).
+            MediaRequestBackground.register()
             // Google Cast sender (GH #33): initialise GCKCastContext once at
             // launch so GCKUICastButton can discover the Android TV receiver.
             // iOS-only; the whole controller is #if os(iOS).

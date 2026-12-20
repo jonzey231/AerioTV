@@ -28,8 +28,11 @@ struct VODSweepPlan: Sendable {
     var resumed: Bool
     /// Category name to the next 1-based page to fetch.
     var nextPage: [String: Int]
-    /// Categories whose walk already reached the end.
+    /// Categories whose walk already reached the end (or was set aside).
     var done: Set<String>
+    /// Categories set aside after a failed page in this generation: not walked again when the
+    /// sweep resumes, and their stored titles survive its cleanup (see `SweepLaneMark`).
+    var setAside: Set<String> = []
 }
 
 /// What a kind's sweep bookkeeping looks like on disk.
@@ -79,7 +82,7 @@ final class VODWindowList: RandomAccessCollection, Equatable, @unchecked Sendabl
     /// Stable catalog row ids, in display order.
     let rowIDs: [Int64]
     /// ASCII rail bucket per row, parallel to `rowIDs`.
-    private let buckets: [UInt8]
+    let buckets: [UInt8]
     private weak var store: VODCatalogStore?
 
     init(store: VODCatalogStore?, rowIDs: [Int64], buckets: [UInt8]) {

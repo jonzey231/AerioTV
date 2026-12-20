@@ -1,0 +1,12 @@
+{"page": 1, "totalPages": 4, "totalResults": 80, "results": [
+  {"id": 900101, "mediaType": "movie", "title": "The Harbour Light", "releaseDate": "2021-03-15", "posterPath": "/poster-900101.png",
+   "overview": "The Harbour Light is made-up test data.", "voteAverage": 7.6, "popularity": 99,
+   "mediaInfo": {"id": 100101, "tmdbId": 900101, "mediaType": "movie", "status": 5}},
+  {"id": 900201, "mediaType": "tv", "name": "Prairie Doctors", "firstAirDate": "2019-02-01", "posterPath": "/poster-900201.png", "voteAverage": 0,
+   "mediaInfo": {"id": 100201, "tmdbId": 900201, "mediaType": "tv", "status": 4}},
+  {"id": 5000, "mediaType": "person", "name": "A Person"},
+  {"id": 900111, "mediaType": "movie", "title": "Orbit Below", "releaseDate": "2026-07-15", "voteAverage": "6.1",
+   "mediaInfo": {"id": 100111, "tmdbId": 900111, "status": 3, "downloadStatus": [
+     {"size": 4000000000, "sizeLeft": 1500000000, "estimatedCompletionTime": "2026-12-19T12:00:00Z", "status": "downloading"}]}},
+  {"id": 900109, "mediaType": "movie", "title": "Copper Canyon", "releaseDate": ""}
+]}

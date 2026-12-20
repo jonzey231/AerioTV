@@ -1,0 +1,8 @@
+{"MediaContainer": {"size": 1, "Metadata": [
+  {"ratingKey": "2010101", "type": "episode", "title": "Episode 1", "index": 1, "parentIndex": 1,
+   "grandparentRatingKey": "201", "grandparentTitle": "Prairie Doctors",
+   "Marker": [{"type": "credits", "startTimeOffset": 2600000, "endTimeOffset": 2700000},
+              {"type": "intro", "startTimeOffset": 70000, "endTimeOffset": 60000},
+              {"type": "intro", "startTimeOffset": 5000, "endTimeOffset": 65000}],
+   "Media": [{"Part": [{"key": "/library/parts/2010101/file.mp4"}]}]}
+]}}

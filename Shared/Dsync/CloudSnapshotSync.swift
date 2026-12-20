@@ -285,7 +285,9 @@ final class CloudSnapshotSync: ObservableObject {
     }
 
     func buildWatchlist() -> CloudWatchlist {
-        let rows = (try? WatchlistManager.modelContext?.fetch(FetchDescriptor<WatchlistEntry>())) ?? []
+        // Titles only the media server has stay on this device (ServerOnlyMarks).
+        let all = (try? WatchlistManager.modelContext?.fetch(FetchDescriptor<WatchlistEntry>())) ?? []
+        let rows = ServerOnlyMarks.shareable(all, vodID: { $0.vodID }, serverID: { $0.serverID })
         let entries = rows.map {
             CloudWatchlistEntry(vodId: $0.vodID, vodType: $0.vodType == "series" ? "series" : "movie", title: $0.title,
                                 posterUrl: $0.posterURL, releaseYear: $0.releaseYear, rating: $0.rating, serverId: $0.serverID,
@@ -294,7 +296,7 @@ final class CloudSnapshotSync: ObservableObject {
         // Hidden Titles off in Sync Categories: send none (readers keep theirs).
         var hidden: [CloudHiddenEntry] = []
         if SyncItemCatalog.isEnabled(SyncItemCatalog.hiddenTitlesID) {
-            hidden = hiddenEntries(HiddenVODStore.shared.entries.mapValues { $0.mapValues { ($0.hidden, $0.updatedAt) } })
+            hidden = hiddenEntries(ServerOnlyMarks.shareableHidden(HiddenVODStore.shared.entries).mapValues { $0.mapValues { ($0.hidden, $0.updatedAt) } })
         }
         return enrichWatchlist(CloudWatchlist(envelope: envelope(), entries: entries, hidden: hidden))
     }
@@ -1150,7 +1152,11 @@ final class CloudSnapshotSync: ObservableObject {
 
     private func replaceWatchlist(_ s: CloudWatchlist, _ pid: String) {
         guard let ctx = WatchlistManager.modelContext else { return }
-        let rows = (try? ctx.fetch(FetchDescriptor<WatchlistEntry>())) ?? []
+        // A backup never adds or removes a title only the media server has (ServerOnlyMarks): those rows
+        // are left out of both sides, so they are neither deleted nor replaced.
+        let all = (try? ctx.fetch(FetchDescriptor<WatchlistEntry>())) ?? []
+        let rows = ServerOnlyMarks.shareable(all, vodID: { $0.vodID }, serverID: { $0.serverID })
+        let remote = ServerOnlyMarks.shareable(s.entries, vodID: { $0.vodId }, serverID: { $0.serverId })
         let now = Self.nowMs()
         let local = rows.map {
             CloudWatchlistEntry(vodId: $0.vodID, vodType: $0.vodType == "series" ? "series" : "movie", title: $0.title,
@@ -1160,7 +1166,7 @@ final class CloudSnapshotSync: ObservableObject {
         func id(_ e: CloudWatchlistEntry) -> String { "\(e.vodType)|\(e.vodId)|\(e.serverId ?? "")" }
         let inScope = { (e: CloudWatchlistEntry) in e.serverId == nil || e.serverId == pid }
         let localLive = CloudCanon.liveInScope(local, live: { $0.isLive }, inScope: inScope)
-        let result = CloudCanon.replaceMarks(local, s.entries, identity: id, live: { $0.isLive }, inScope: inScope,
+        let result = CloudCanon.replaceMarks(local, remote, identity: id, live: { $0.isLive }, inScope: inScope,
                                              tombstone: { var e = $0; e.removedAt = now; return e })
         let haveLocal = Set(local.map(id))
         let wantLive = Dictionary(result.filter(\.isLive).map { (id($0), $0) }, uniquingKeysWith: { a, _ in a })
@@ -1180,11 +1186,13 @@ final class CloudSnapshotSync: ObservableObject {
 
     private func replaceHidden(_ s: CloudWatchlist, _ pid: String) {
         let now = Self.nowMs()
-        let local = hiddenEntries(HiddenVODStore.shared.entries.mapValues { $0.mapValues { ($0.hidden, $0.updatedAt) } })
+        // Server-only titles are on neither side, so a backup never unhides one (ServerOnlyMarks).
+        let local = hiddenEntries(ServerOnlyMarks.shareableHidden(HiddenVODStore.shared.entries).mapValues { $0.mapValues { ($0.hidden, $0.updatedAt) } })
+        let remote = ServerOnlyMarks.shareable(s.hidden, vodID: { $0.vodId }, serverID: { $0.serverId })
         func id(_ e: CloudHiddenEntry) -> String { "\(e.vodType)|\(e.vodId)|\(e.serverId ?? "")" }
         let inScope = { (e: CloudHiddenEntry) in e.serverId == nil || e.serverId == pid }
         let localLive = CloudCanon.liveInScope(local, live: { $0.isLive }, inScope: inScope)
-        let result = CloudCanon.replaceMarks(local, s.hidden, identity: id, live: { $0.isLive }, inScope: inScope,
+        let result = CloudCanon.replaceMarks(local, remote, identity: id, live: { $0.isLive }, inScope: inScope,
                                              tombstone: { var e = $0; e.unhiddenAt = now; return e })
         let before = Dictionary(local.map { (id($0), $0.isLive) }, uniquingKeysWith: { a, _ in a })
         var removed = 0

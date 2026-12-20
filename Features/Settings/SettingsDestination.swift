@@ -30,6 +30,7 @@ enum SettingsDestination: String, Hashable, CaseIterable {
     case liveTV         = "live-tv"
     case player         = "player"
     case moviesTV       = "movies-tv"
+    case mediaServer    = "media-server"
     case dvr            = "dvr-settings"
     // Device
     case appearance     = "appearance"

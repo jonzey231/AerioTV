@@ -480,6 +480,9 @@ struct EmptyStateActionStyle: ButtonStyle {
 struct TMDBAttributionView: View {
     enum Style { case short, long }
     var style: Style = .long
+    /// Whether a TMDB key is set; our line asking for one is left out once it is. Read on
+    /// appear and on a key change rather than in body: it is a Keychain read.
+    @State private var keySet = true
 
     var body: some View {
         #if os(tvOS)
@@ -500,10 +503,16 @@ struct TMDBAttributionView: View {
                 .scaledFont(font.subtext())
                 .foregroundColor(Color.contrastText(.textTertiary))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("TMDB data is used only after configuring a TMDB API key in Settings > Movies & TV Shows.")
-                .scaledFont(font.subtext())
-                .foregroundColor(Color.contrastText(.textTertiary))
-                .fixedSize(horizontal: false, vertical: true)
+            if !keySet {
+                Text("TMDB data is used only after configuring a TMDB API key in Settings > Movies & TV Shows.")
+                    .scaledFont(font.subtext())
+                    .foregroundColor(Color.contrastText(.textTertiary))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear { keySet = TMDBPosters.apiKey != nil }
+        .onReceive(NotificationCenter.default.publisher(for: .tmdbAPIKeyDidChange)) { _ in
+            keySet = TMDBPosters.apiKey != nil
         }
     }
 }

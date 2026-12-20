@@ -1,0 +1,13 @@
+[
+  {"name": "Test Plex", "product": "Plex Media Server", "provides": "server", "clientIdentifier": "mock-server",
+   "owned": true, "accessToken": "mock-server-token",
+   "connections": [
+     {"protocol": "https", "address": "203.0.113.9", "port": 32400, "uri": "https://203-0-113-9.abc.plex.direct:32400", "local": false, "relay": false},
+     {"protocol": "https", "address": "192.168.1.5", "port": 32400, "uri": "https://192-168-1-5.abc.plex.direct:32400", "local": true, "relay": false},
+     {"protocol": "https", "address": "10.0.0.1", "port": 8443, "uri": "https://10-0-0-1.abc.plex.direct:8443", "local": false, "relay": true}
+   ]},
+  {"name": "Living Room TV", "product": "Plex for Apple TV", "provides": "client,player", "clientIdentifier": "atv", "accessToken": "x",
+   "connections": [{"uri": "http://192.168.1.20:32500", "local": true, "relay": false}]},
+  {"name": "Friend's Plex", "provides": "server", "clientIdentifier": "friend", "owned": false, "accessToken": "friend-token",
+   "connections": [{"uri": "https://198-51-100-4.def.plex.direct:32400", "local": "0", "relay": "0"}]}
+]

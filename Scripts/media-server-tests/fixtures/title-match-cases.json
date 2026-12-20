@@ -1,0 +1,165 @@
+{
+  "about": "Shared media server test cases: which playlist titles pair with which media server (Plex) titles. The same file is in AerioTV-Android (app/src/test/resources/media-server), AerioTV-Roku (tests/fixtures/media-server) and AerioTV-Apple (Scripts/media-server-tests/fixtures). Change all three together. Each case: playlist rows (raw names as the playlist gives them; a null year means the app takes it from the name, as its catalog does) and server items; links is the exact expected map of playlist row id to server item id. A wrong pair would play a different film, so anything ambiguous stays unpaired. An app that does not yet agree with a case lists that case's name as a known difference in its own test, with a reason.",
+  "version": 1,
+  "cases": [
+    {
+      "name": "same tmdb id pairs",
+      "playlist": [{ "id": "p1", "title": "The Harbour Light", "year": 2021, "tmdbId": "900101" }],
+      "server": [{ "id": "s1", "title": "The Harbour Light", "year": 2021, "tmdbId": "900101" }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "different tmdb ids never pair even with the same name",
+      "playlist": [{ "id": "p1", "title": "The Long Weekend", "year": 2020, "tmdbId": "900107" }],
+      "server": [{ "id": "s1", "title": "The Long Weekend", "year": 2020, "tmdbId": "900999" }],
+      "links": {}
+    },
+    {
+      "name": "tmdb id pairs even when the names differ",
+      "playlist": [{ "id": "p1", "title": "Harbour Light, The", "year": 2021, "tmdbId": "900101" }],
+      "server": [{ "id": "s1", "title": "The Harbour Light", "year": 2021, "tmdbId": "900101" }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "name and year pair when the playlist has no id",
+      "playlist": [{ "id": "p1", "title": "Northern Static", "year": 2023, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Northern Static", "year": 2023, "tmdbId": "900102" }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "same name in a different year does not pair",
+      "playlist": [{ "id": "p1", "title": "The Long Weekend", "year": 2005, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "The Long Weekend", "year": 2020, "tmdbId": "900107" }],
+      "links": {}
+    },
+    {
+      "name": "no year on either side does not pair by name",
+      "playlist": [{ "id": "p1", "title": "Midnight Rink", "year": null, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Midnight Rink", "year": null, "tmdbId": null }],
+      "links": {}
+    },
+    {
+      "name": "year taken from the name when the row has none",
+      "playlist": [{ "id": "p1", "title": "Midnight Rink (2022)", "year": null, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Midnight Rink", "year": 2022, "tmdbId": "900106" }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "the first year in the name is the year",
+      "playlist": [{ "id": "p1", "title": "Copper Canyon (2017) (2049)", "year": null, "tmdbId": null }],
+      "server": [
+        { "id": "s1", "title": "Copper Canyon", "year": 2017, "tmdbId": null },
+        { "id": "s2", "title": "Copper Canyon", "year": 2049, "tmdbId": null }
+      ],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "trailing year in the name is ignored when matching",
+      "playlist": [{ "id": "p1", "title": "Signal and Noise (2025)", "year": 2025, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Signal and Noise", "year": 2025, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "case and punctuation do not matter",
+      "playlist": [{ "id": "p1", "title": "last train to lakeside!", "year": 2018, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Last Train to Lakeside", "year": 2018, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "accents fold",
+      "playlist": [{ "id": "p1", "title": "Amelie", "year": 2001, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Amélie", "year": 2001, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "ampersand reads as and",
+      "playlist": [{ "id": "p1", "title": "Fast & Furious", "year": 2009, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Fast and Furious", "year": 2009, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "quality prefix is dropped",
+      "playlist": [{ "id": "p1", "title": "4K | Paper Planets", "year": 2024, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Paper Planets", "year": 2024, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "bracketed quality prefix is dropped",
+      "playlist": [{ "id": "p1", "title": "[UHD] Paper Planets", "year": 2024, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Paper Planets", "year": 2024, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "a short word before a colon is part of the title (Dune)",
+      "playlist": [{ "id": "p1", "title": "Dune: Part Two", "year": 2024, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Part Two", "year": 2024, "tmdbId": null }],
+      "links": {}
+    },
+    {
+      "name": "a short word before a colon is part of the title (Alien)",
+      "playlist": [{ "id": "p1", "title": "Alien: Romulus", "year": 2024, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Romulus", "year": 2024, "tmdbId": null }],
+      "links": {}
+    },
+    {
+      "name": "a short word before a colon pairs with the full title",
+      "playlist": [{ "id": "p1", "title": "Tron: Legacy", "year": 2010, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "TRON: Legacy", "year": 2010, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "very short titles still pair",
+      "playlist": [{ "id": "p1", "title": "Up", "year": 2009, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Up", "year": 2009, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "two server titles with the same name and year stay unpaired",
+      "playlist": [{ "id": "p1", "title": "Kitchen Rescue", "year": 2021, "tmdbId": null }],
+      "server": [
+        { "id": "s1", "title": "Kitchen Rescue", "year": 2021, "tmdbId": "900203" },
+        { "id": "s2", "title": "Kitchen Rescue", "year": 2021, "tmdbId": "900303" }
+      ],
+      "links": {}
+    },
+    {
+      "name": "the same film in two server libraries is one title",
+      "playlist": [{ "id": "p1", "title": "Copper Canyon", "year": 2017, "tmdbId": null }],
+      "server": [
+        { "id": "s1", "title": "Copper Canyon", "year": 2017, "tmdbId": "900109" },
+        { "id": "s2", "title": "Copper Canyon", "year": 2017, "tmdbId": "900109" }
+      ],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "every playlist copy of one film pairs",
+      "playlist": [
+        { "id": "p1", "title": "Glass Orchard", "year": 2026, "tmdbId": null },
+        { "id": "p2", "title": "4K | Glass Orchard", "year": 2026, "tmdbId": null }
+      ],
+      "server": [{ "id": "s1", "title": "Glass Orchard", "year": 2026, "tmdbId": "900110" }],
+      "links": { "p1": "s1", "p2": "s1" }
+    },
+    {
+      "name": "playlist copies with different ids under one name stay unpaired",
+      "playlist": [
+        { "id": "p1", "title": "The Quiet Season", "year": 2025, "tmdbId": "900112" },
+        { "id": "p2", "title": "The Quiet Season", "year": 2025, "tmdbId": "900412" }
+      ],
+      "server": [{ "id": "s1", "title": "The Quiet Season", "year": 2025, "tmdbId": null }],
+      "links": {}
+    },
+    {
+      "name": "a playlist id pairs by name with a server title that has no id",
+      "playlist": [{ "id": "p1", "title": "Ten Below Zero", "year": 2024, "tmdbId": "900113" }],
+      "server": [{ "id": "s1", "title": "Ten Below Zero", "year": 2024, "tmdbId": null }],
+      "links": { "p1": "s1" }
+    },
+    {
+      "name": "server-only titles leave the playlist row alone",
+      "playlist": [{ "id": "p1", "title": "Gingerbread Street", "year": 2023, "tmdbId": null }],
+      "server": [{ "id": "s1", "title": "Orbit Below", "year": 2026, "tmdbId": "900111" }],
+      "links": {}
+    }
+  ]
+}

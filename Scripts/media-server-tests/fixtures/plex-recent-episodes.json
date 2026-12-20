@@ -1,0 +1,8 @@
+{"MediaContainer": {"size": 3, "totalSize": 3, "Metadata": [
+  {"ratingKey": "2040103", "type": "episode", "title": "Episode 3", "index": 3, "parentIndex": 1, "addedAt": 1765990000,
+   "grandparentRatingKey": "204", "grandparentTitle": "The Lighthouse Files"},
+  {"ratingKey": "2020201", "type": "episode", "title": "Episode 1", "index": 1, "parentIndex": 2, "addedAt": 1765980000,
+   "grandparentRatingKey": "202", "grandparentTitle": "Rink Rats"},
+  {"ratingKey": "2040102", "type": "episode", "title": "Episode 2", "index": 2, "parentIndex": 1, "addedAt": 1765970000,
+   "grandparentRatingKey": "204", "grandparentTitle": "The Lighthouse Files"}
+]}}

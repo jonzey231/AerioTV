@@ -26,6 +26,16 @@ import SQLite3
 // about 180 rows by primary key on the calling thread when a window is
 // missed; `VODWindowList` prefetches ahead of the scroll so that path is
 // rare (a rail jump, the first frame of a new list).
+
+/// Set when a page that asked for a long catalog walk is gone, so the walk stops
+/// instead of holding the catalog queue until it finishes.
+final class ScanStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var stopped: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    func stop() { lock.lock(); flag = true; lock.unlock() }
+}
+
 final class VODCatalogStore: @unchecked Sendable {
 
     static let shared = VODCatalogStore()
@@ -45,6 +55,60 @@ final class VODCatalogStore: @unchecked Sendable {
 
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+
+    /// Built holiday collections and their title-word matches, keyed by CollectionCacheKey (which
+    /// carries the catalog's size and newest row, so an import misses). In memory only for the
+    /// catalog as it is now: an entry from before an import is dropped when the next is stored.
+    /// Built lists are kept on disk too, so a relaunch does not build them again.
+    private let collectionCacheLock = NSLock()
+    private var builtCollections: [String: (ids: [Int64], buckets: [UInt8])] = [:]
+    private var titleMatches: [String: [Int64]] = [:]
+
+    private let collectionDisk = CollectionDiskCache(dir: AppCacheDirectory.url.appendingPathComponent("collections"))
+
+    private func cachedBuilt(_ key: String) -> (ids: [Int64], buckets: [UInt8])? {
+        collectionCacheLock.lock()
+        if let hit = builtCollections[key] { collectionCacheLock.unlock(); return hit }
+        collectionCacheLock.unlock()
+        guard let saved = collectionDisk.read(key) else { return nil }
+        collectionCacheLock.lock(); defer { collectionCacheLock.unlock() }
+        if builtCollections.count >= CollectionDiskCache.memoryKeep { builtCollections.removeAll() }
+        builtCollections[key] = saved
+        return saved
+    }
+
+    private func storeBuilt(_ key: String, stamp: String, _ value: (ids: [Int64], buckets: [UInt8])) {
+        collectionCacheLock.lock()
+        builtCollections = builtCollections.filter { CollectionCacheKey.isCurrent($0.key, stamp: stamp) }
+        if builtCollections.count >= CollectionDiskCache.memoryKeep { builtCollections.removeAll() }
+        builtCollections[key] = value
+        collectionCacheLock.unlock()
+        collectionDisk.write(key, ids: value.ids, buckets: value.buckets)
+    }
+
+    private func cachedTitleMatch(_ key: String) -> [Int64]? {
+        collectionCacheLock.lock(); defer { collectionCacheLock.unlock() }
+        return titleMatches[key]
+    }
+
+    private func storeTitleMatch(_ key: String, stamp: String, _ ids: [Int64]) {
+        collectionCacheLock.lock(); defer { collectionCacheLock.unlock() }
+        titleMatches = titleMatches.filter { CollectionCacheKey.isCurrent($0.key, stamp: stamp) }
+        if titleMatches.count > 16 { titleMatches.removeAll() }
+        titleMatches[key] = ids
+    }
+
+    /// The catalog's size and newest row for [kind]: any import changes it.
+    private func catalogStamp(playlistKey: String, kind: VODItemType) -> String {
+        var count: Int64 = 0
+        var newest: Int64 = 0
+        query("SELECT COUNT(*), MAX(id) FROM vod_title WHERE playlistKey = ? AND kind = ?",
+              [.text(playlistKey), .text(kindCode(kind))]) { stmt in
+            count = sqlite3_column_int64(stmt, 0)
+            newest = sqlite3_column_int64(stmt, 1)
+        }
+        return CollectionCacheKey.stamp(playlistKey: playlistKey, kind: kindCode(kind), count: count, newest: newest)
+    }
 
     // MARK: - Open
 
@@ -197,7 +261,8 @@ final class VODCatalogStore: @unchecked Sendable {
     }
 
     /// Prepare, bind, and call `row` for every result row.
-    private func query(_ sql: String, _ values: [Bound] = [], row: (OpaquePointer) -> Void) {
+    /// `stop`, when given, ends the walk early: the page that asked has gone away.
+    private func query(_ sql: String, _ values: [Bound] = [], stop: ScanStop? = nil, row: (OpaquePointer) -> Void) {
         guard let db else { return }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -206,7 +271,12 @@ final class VODCatalogStore: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         bind(stmt, values)
-        while sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+        var seen = 0
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            seen += 1
+            if let stop, seen & 255 == 0, stop.stopped { return }
+            row(stmt)
+        }
     }
 
     private func text(_ stmt: OpaquePointer, _ col: Int32) -> String? {
@@ -355,21 +425,23 @@ final class VODCatalogStore: @unchecked Sendable {
                 remoteNewest = self.text(stmt, 4)
             }
             if isOpen, generation > 0 {
-                var saved: [String: (Int, Bool)] = [:]
+                var saved: [String: (Int, SweepLaneMark)] = [:]
                 self.query("SELECT lane, nextPage, done FROM vod_sweep_lane "
                            + "WHERE playlistKey = ? AND kind = ? AND generation = ?",
                            [.text(playlistKey), .text(k), .int(generation)]) { stmt in
                     guard let lane = self.text(stmt, 0) else { return }
-                    saved[lane] = (Int(sqlite3_column_int64(stmt, 1)), sqlite3_column_int(stmt, 2) != 0)
+                    saved[lane] = (Int(sqlite3_column_int64(stmt, 1)),
+                                   SweepLaneMark(code: Int(sqlite3_column_int(stmt, 2))))
                 }
                 for lane in saved.keys where !wanted.contains(lane) {
                     self.run("DELETE FROM vod_sweep_lane WHERE playlistKey = ? AND kind = ? AND lane = ?",
                              [.text(playlistKey), .text(k), .text(lane)])
                 }
                 for lane in lanes {
-                    let entry = saved[lane] ?? (1, false)
+                    let entry = saved[lane] ?? (1, SweepLaneMark.walking)
                     plan.nextPage[lane] = entry.0
-                    if entry.1 { plan.done.insert(lane) }
+                    if entry.1.skipsOnResume { plan.done.insert(lane) }
+                    if entry.1.keepsTitles { plan.setAside.insert(lane) }
                 }
                 plan.generation = generation
                 plan.resumed = !plan.done.isEmpty || plan.nextPage.values.contains { $0 > 1 }
@@ -396,7 +468,7 @@ final class VODCatalogStore: @unchecked Sendable {
     /// sweep calls this every few pages, exactly as the old position file was
     /// written, and it is now transactional with the rows it describes.
     func saveLanes(playlistKey: String, kind: VODItemType, generation: Int64,
-                   nextPage: [String: Int], done: Set<String>) async {
+                   nextPage: [String: Int], done: Set<String>, setAside: Set<String> = []) async {
         await offMain { [weak self] in
             guard let self, self.ensureOpen() != nil else { return }
             let k = self.kindCode(kind)
@@ -405,7 +477,8 @@ final class VODCatalogStore: @unchecked Sendable {
                 self.run("INSERT OR REPLACE INTO vod_sweep_lane (playlistKey, kind, lane, generation, nextPage, done) "
                          + "VALUES (?, ?, ?, ?, ?, ?)",
                          [.text(playlistKey), .text(k), .text(lane), .int(generation),
-                          .int(Int64(page)), .int(done.contains(lane) ? 1 : 0)])
+                          .int(Int64(page)),
+                          .int(Int64(SweepLaneMark.of(lane, done: done, setAside: setAside).code))])
             }
             self.run("COMMIT;")
         }
@@ -608,7 +681,8 @@ final class VODCatalogStore: @unchecked Sendable {
     /// roughly 3 MB here instead of the gigabytes the mapped item array
     /// needed. Always off the main actor.
     func buildLibrary(_ q: VODCatalogQuery) async -> VODWindowList {
-        let list = await offMain { [weak self] () -> VODWindowList in
+        let stop = ScanStop()
+        let list = await withTaskCancellationHandler { await offMain { [weak self] () -> VODWindowList in
             guard let self, self.ensureOpen() != nil else { return VODWindowList.empty }
             let k = self.kindCode(q.kind)
             var sql = "SELECT id, bucket FROM vod_title WHERE playlistKey = ? AND kind = ?"
@@ -642,16 +716,281 @@ final class VODCatalogStore: @unchecked Sendable {
             var buckets: [UInt8] = []
             ids.reserveCapacity(4096)
             buckets.reserveCapacity(4096)
-            self.query(sql, args) { stmt in
+            self.query(sql, args, stop: stop) { stmt in
                 ids.append(sqlite3_column_int64(stmt, 0))
                 let b = self.text(stmt, 1)?.utf8.first ?? UInt8(ascii: "#")
                 buckets.append(b)
             }
             return VODWindowList(store: self, rowIDs: ids, buckets: buckets)
-        }
+        } } onCancel: { stop.stop() }
         // Warm the first screens so the first frame never reads on main.
         if !list.isEmpty { await offMain { [weak self] in self?.loadWindow(rowIDs: list.rowIDs, around: 0) } }
         return list
+    }
+
+    /// A seasonal collection over the whole library: ids in display order.
+    ///
+    /// Without TMDB ids a title is in when a title word matches a whole word
+    /// of its name or a category word appears in its provider group (a SQL
+    /// LIKE prefilter keeps the Swift pass small). With ids it is in when its
+    /// tmdbId is tagged, its group matches, or an unambiguous "strong" word
+    /// is in the name; the SQL prefilter is skipped because tagged titles can
+    /// carry no holiday word at all.
+    func buildCollection(playlistKey: String, kind: VODItemType, titleWords: [String],
+                         categoryWords: [String], strongWords: [String], tmdbIDs: Set<String>,
+                         hiddenGroups: Set<String>, hiddenTitleKeys: Set<String>,
+                         sortRaw: String) async -> VODWindowList {
+        let stop = ScanStop()
+        let list = await withTaskCancellationHandler { await offMain { [weak self] () -> VODWindowList in
+            guard let self, self.ensureOpen() != nil else { return VODWindowList.empty }
+            // Without TMDB tags every title word counts, as the scan below did; with them only
+            // the unambiguous ones. Both go through the indexes; the scan stays only as a
+            // fallback for an empty word list.
+            if !tmdbIDs.isEmpty || !titleWords.isEmpty || !categoryWords.isEmpty {
+                let words = tmdbIDs.isEmpty ? titleWords : strongWords
+                // Kept until the catalog changes: the background warm-up builds the holiday in
+                // season, so pressing its chip reads this.
+                let stamp = self.catalogStamp(playlistKey: playlistKey, kind: kind)
+                let key = CollectionCacheKey.built(stamp: stamp, sortRaw: sortRaw, tmdbIDs: tmdbIDs, strongWords: words,
+                                                   categoryWords: categoryWords, hiddenGroups: hiddenGroups,
+                                                   hiddenTitleKeys: hiddenTitleKeys)
+                if let hit = self.cachedBuilt(key) {
+                    debugLog("[VOD-CAT] collection from cache: \(hit.ids.count)")
+                    return VODWindowList(store: self, rowIDs: hit.ids, buckets: hit.buckets)
+                }
+                let list = self.indexedCollection(
+                    playlistKey: playlistKey, kind: kind, categoryWords: categoryWords,
+                    strongWords: words, stamp: stamp,
+                    tmdbIDs: tmdbIDs, hiddenGroups: hiddenGroups, hiddenTitleKeys: hiddenTitleKeys,
+                    sortRaw: sortRaw, stop: stop)
+                if !stop.stopped { self.storeBuilt(key, stamp: stamp, (list.rowIDs, list.buckets)) }
+                return list
+            }
+            var sql = "SELECT id, bucket, title, category, tmdbId FROM vod_title WHERE playlistKey = ? AND kind = ?"
+            var args: [Bound] = [.text(playlistKey), .text(self.kindCode(kind))]
+            let prefix = (kind == .series ? "series" : "movie") + "|"
+            let hiddenIDs = hiddenTitleKeys
+                .filter { $0.hasPrefix(prefix) }
+                .map { String($0.dropFirst(prefix.count)) }
+                .prefix(Self.maxBind)
+            if !hiddenIDs.isEmpty {
+                sql += " AND itemKey NOT IN (\(Self.placeholders(hiddenIDs.count)))"
+                args += hiddenIDs.map { Bound.text($0) }
+            }
+            if !hiddenGroups.isEmpty {
+                let groups = Array(hiddenGroups.prefix(Self.maxBind))
+                sql += " AND (category IS NULL OR category NOT IN (\(Self.placeholders(groups.count))))"
+                args += groups.map { Bound.text($0) }
+            }
+            if tmdbIDs.isEmpty {
+                func escape(_ w: String) -> String {
+                    w.replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "%", with: "\\%")
+                        .replacingOccurrences(of: "_", with: "\\_")
+                }
+                var clauses: [String] = []
+                for w in titleWords {
+                    clauses.append("title LIKE ? ESCAPE '\\'")
+                    args.append(.text("%" + escape(w) + "%"))
+                }
+                for w in categoryWords {
+                    clauses.append("category LIKE ? ESCAPE '\\'")
+                    args.append(.text("%" + escape(w) + "%"))
+                }
+                guard !clauses.isEmpty else { return VODWindowList.empty }
+                sql += " AND (" + clauses.joined(separator: " OR ") + ")"
+            }
+            sql += " ORDER BY " + Self.orderClause(sortRaw)
+
+            let titleRegex = SeasonalCollection.wordRegex(titleWords)
+            let strongRegex = SeasonalCollection.wordRegex(strongWords)
+            let cats = categoryWords.map { $0.lowercased() }
+            func matches(_ regex: NSRegularExpression?, _ s: String) -> Bool {
+                guard let regex else { return false }
+                return regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+            }
+            var ids: [Int64] = []
+            var buckets: [UInt8] = []
+            self.query(sql, args, stop: stop) { stmt in
+                let title = self.text(stmt, 2) ?? ""
+                let category = (self.text(stmt, 3) ?? "").lowercased()
+                let inCategory = !category.isEmpty && cats.contains { category.contains($0) }
+                let keep: Bool
+                if tmdbIDs.isEmpty {
+                    keep = inCategory || matches(titleRegex, title)
+                } else {
+                    let tmdb = self.text(stmt, 4) ?? ""
+                    keep = (!tmdb.isEmpty && tmdbIDs.contains(tmdb)) || inCategory || matches(strongRegex, title)
+                }
+                guard keep else { return }
+                ids.append(sqlite3_column_int64(stmt, 0))
+                buckets.append(self.text(stmt, 1)?.utf8.first ?? UInt8(ascii: "#"))
+            }
+            return VODWindowList(store: self, rowIDs: ids, buckets: buckets)
+        } } onCancel: { stop.stop() }
+        if !list.isEmpty { await offMain { [weak self] in self?.loadWindow(rowIDs: list.rowIDs, around: 0) } }
+        return list
+    }
+
+    /// The collection through indexes only, never a read of every row: each row also carries
+    /// the title's full details, and reading 130,000 of them took minutes on a TV (measured
+    /// on Android, the same catalog design).
+    /// - tagged ids through the tmdbId index, in chunks, any number of them
+    /// - strong title words through the cleanTitle index, which holds only cleaned titles
+    /// - group words against the distinct group names (the category index), then those groups
+    /// Then the matched rows by primary key, sorted here in `orderClause`'s order.
+    private func indexedCollection(playlistKey: String, kind: VODItemType, categoryWords: [String],
+                                   strongWords: [String], stamp: String, tmdbIDs: Set<String>, hiddenGroups: Set<String>,
+                                   hiddenTitleKeys: Set<String>, sortRaw: String, stop: ScanStop) -> VODWindowList {
+        let started = Date()
+        let kindCode = self.kindCode(kind)
+        let base: [Bound] = [.text(playlistKey), .text(kindCode)]
+        var matched: [Int64] = []
+        var seen = Set<Int64>()
+        func chunks<T>(_ values: [T], _ size: Int) -> [[T]] {
+            stride(from: 0, to: values.count, by: size).map { Array(values[$0..<min(values.count, $0 + size)]) }
+        }
+        for chunk in chunks(Array(tmdbIDs.filter { !$0.isEmpty }), Self.maxBind - 2) {
+            if stop.stopped { break }
+            let sql = "SELECT id FROM vod_title WHERE playlistKey = ? AND kind = ? AND tmdbId IN (\(Self.placeholders(chunk.count)))"
+            self.query(sql, base + chunk.map { Bound.text($0) }, stop: stop) { stmt in
+                let id = sqlite3_column_int64(stmt, 0)
+                if seen.insert(id).inserted { matched.append(id) }
+            }
+        }
+        let byTMDB = matched.count
+        func escape(_ w: String) -> String {
+            w.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+        }
+        var byTitle = 0
+        // The slow step (4 to 5 s on a TV), kept on its own: it depends only on the catalog and
+        // the words, so a rebuild for a few more tagged titles skips it.
+        let titleKey = CollectionCacheKey.titleMatch(stamp: stamp, words: strongWords)
+        if let hit = cachedTitleMatch(titleKey) {
+            for id in hit where seen.insert(id).inserted { matched.append(id); byTitle += 1 }
+        } else if let strongRegex = SeasonalCollection.wordRegex(strongWords), !stop.stopped {
+            var found: [Int64] = []
+            let likes = strongWords.map { _ in "cleanTitle LIKE ? ESCAPE '\\'" }.joined(separator: " OR ")
+            let args = base + strongWords.map { Bound.text("%" + escape($0.lowercased()) + "%") }
+            let hinted = "SELECT id, cleanTitle FROM vod_title INDEXED BY idx_vod_title_clean WHERE playlistKey = ? AND kind = ? AND (\(likes))"
+            let sql = self.canPrepare(hinted) ? hinted : hinted.replacingOccurrences(of: " INDEXED BY idx_vod_title_clean", with: "")
+            self.query(sql, args, stop: stop) { stmt in
+                let title = self.text(stmt, 1) ?? ""
+                guard strongRegex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) != nil else { return }
+                found.append(sqlite3_column_int64(stmt, 0))
+            }
+            for id in found where seen.insert(id).inserted { matched.append(id); byTitle += 1 }
+            if !stop.stopped { storeTitleMatch(titleKey, stamp: stamp, found) }
+        }
+        var byGroup = 0
+        let cats = categoryWords.map { $0.lowercased() }
+        if !cats.isEmpty, !stop.stopped {
+            var groups: [String] = []
+            let hinted = "SELECT DISTINCT category FROM vod_title INDEXED BY idx_vod_title_cat WHERE playlistKey = ? AND kind = ? AND category IS NOT NULL"
+            let sql = self.canPrepare(hinted) ? hinted : hinted.replacingOccurrences(of: " INDEXED BY idx_vod_title_cat", with: "")
+            self.query(sql, base, stop: stop) { stmt in
+                guard let name = self.text(stmt, 0) else { return }
+                let lower = name.lowercased()
+                if cats.contains(where: { lower.contains($0) }) { groups.append(name) }
+            }
+            for chunk in chunks(groups, Self.maxBind - 2) {
+                if stop.stopped { break }
+                let sql = "SELECT id FROM vod_title WHERE playlistKey = ? AND kind = ? AND category IN (\(Self.placeholders(chunk.count)))"
+                self.query(sql, base + chunk.map { Bound.text($0) }, stop: stop) { stmt in
+                    let id = sqlite3_column_int64(stmt, 0)
+                    if seen.insert(id).inserted { matched.append(id); byGroup += 1 }
+                }
+            }
+        }
+        let prefix = (kind == .series ? "series" : "movie") + "|"
+        let hiddenIDs = Set(hiddenTitleKeys.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+        var rows: [CollectionRow] = []
+        rows.reserveCapacity(matched.count)
+        for chunk in chunks(matched, Self.maxBind) {
+            if stop.stopped { break }
+            let sql = "SELECT id, bucket, itemKey, category, sortKey, year, ratingValue, addedAt FROM vod_title WHERE id IN (\(Self.placeholders(chunk.count)))"
+            self.query(sql, chunk.map { Bound.int($0) }, stop: stop) { stmt in
+                if let key = self.text(stmt, 2), hiddenIDs.contains(key) { return }
+                if let group = self.text(stmt, 3), hiddenGroups.contains(group) { return }
+                rows.append(CollectionRow(
+                    id: sqlite3_column_int64(stmt, 0),
+                    bucket: self.text(stmt, 1)?.utf8.first ?? UInt8(ascii: "#"),
+                    sortKey: self.text(stmt, 4) ?? "",
+                    year: sqlite3_column_type(stmt, 5) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, 5)),
+                    rating: sqlite3_column_type(stmt, 6) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 6),
+                    addedAt: sqlite3_column_type(stmt, 7) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 7)))
+            }
+        }
+        rows.sort(by: Self.collectionOrder(sortRaw))
+        debugLog("[VOD-CAT] collection built: \(rows.count) shown; found tmdb=\(byTMDB) title=\(byTitle) group=\(byGroup) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        return VODWindowList(store: self, rowIDs: rows.map(\.id), buckets: rows.map(\.bucket))
+    }
+
+    private struct CollectionRow {
+        let id: Int64
+        let bucket: UInt8
+        let sortKey: String
+        let year: Int?
+        let rating: Double?
+        let addedAt: Double?
+    }
+
+    /// `orderClause` for rows already read. Keys compare as bytes, like SQLite's BINARY collation.
+    private static func collectionOrder(_ sortRaw: String) -> (CollectionRow, CollectionRow) -> Bool {
+        func key(_ a: CollectionRow, _ b: CollectionRow) -> Bool? {
+            a.sortKey == b.sortKey ? nil : a.sortKey.utf8.lexicographicallyPrecedes(b.sortKey.utf8)
+        }
+        func nilLast<T: Comparable>(_ a: T?, _ b: T?, descending: Bool) -> Bool? {
+            switch (a, b) {
+            case (nil, nil): return nil
+            case (nil, _): return false
+            case (_, nil): return true
+            case let (x?, y?): return x == y ? nil : (descending ? x > y : x < y)
+            }
+        }
+        switch MoviesSortOrder(rawValue: sortRaw) ?? .titleAZ {
+        case .titleAZ: return { a, b in key(a, b) ?? (a.id < b.id) }
+        case .titleZA: return { a, b in key(a, b).map { !$0 } ?? (a.id < b.id) }
+        case .yearNewest: return { a, b in nilLast(a.year, b.year, descending: true) ?? key(a, b) ?? (a.id < b.id) }
+        case .yearOldest: return { a, b in nilLast(a.year, b.year, descending: false) ?? key(a, b) ?? (a.id < b.id) }
+        case .ratingHigh:
+            return { a, b in
+                let x = a.rating ?? -1, y = b.rating ?? -1
+                return x != y ? x > y : (key(a, b) ?? (a.id < b.id))
+            }
+        case .recentlyAdded: return { a, b in nilLast(a.addedAt, b.addedAt, descending: true) ?? key(a, b) ?? (a.id < b.id) }
+        }
+    }
+
+    /// Whether `sql` compiles here, so a query naming an index can fall back to plain.
+    private func canPrepare(_ sql: String) -> Bool {
+        guard let db else { return false }
+        var stmt: OpaquePointer?
+        let ok = sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK
+        sqlite3_finalize(stmt)
+        return ok
+    }
+
+    /// Best-rated titles in `categories`, rating first, newest as tiebreak.
+    func topRated(playlistKey: String, kind: VODItemType, categories: [String],
+                  limit: Int) async -> [VODDisplayItem] {
+        guard !categories.isEmpty else { return [] }
+        return await offMain { [weak self] in
+            guard let self, self.ensureOpen() != nil else { return [] }
+            let groups = Array(categories.prefix(Self.maxBind))
+            let sql = "SELECT payload FROM vod_title WHERE playlistKey = ? AND kind = ? "
+                + "AND category IN (\(Self.placeholders(groups.count))) "
+                + "ORDER BY COALESCE(ratingValue, -1.0) DESC, (year IS NULL) ASC, year DESC LIMIT ?"
+            let args: [Bound] = [.text(playlistKey), .text(self.kindCode(kind))]
+                + groups.map { Bound.text($0) } + [.int(Int64(limit))]
+            var out: [VODDisplayItem] = []
+            self.query(sql, args) { stmt in
+                if let item = self.decodeRow(stmt, 0) { out.append(item) }
+            }
+            return out
+        }
     }
 
     private static func orderClause(_ sortRaw: String) -> String {
@@ -764,6 +1103,26 @@ final class VODCatalogStore: @unchecked Sendable {
                 self.query(sql, [.text(playlistKey), .text(self.kindCode(kind))] + slice.map { Bound.text($0) }) { stmt in
                     guard let key = self.text(stmt, 0), let item = self.decodeRow(stmt, 1) else { return }
                     if out[key] == nil { out[key] = item }
+                }
+            }
+            return out
+        }
+    }
+
+    /// Every title under each name, so a caller can tell when one name covers two films.
+    func allByNormalizedTitle(playlistKey: String, kind: VODItemType,
+                              titles: [String]) async -> [String: [VODDisplayItem]] {
+        guard !titles.isEmpty else { return [:] }
+        return await offMain { [weak self] in
+            guard let self, self.ensureOpen() != nil else { return [:] }
+            var out: [String: [VODDisplayItem]] = [:]
+            for chunk in stride(from: 0, to: titles.count, by: Self.maxBind) {
+                let slice = Array(titles[chunk..<min(chunk + Self.maxBind, titles.count)])
+                let sql = "SELECT normTitle, payload FROM vod_title WHERE playlistKey = ? AND kind = ?"
+                    + " AND normTitle IN (\(Self.placeholders(slice.count)))"
+                self.query(sql, [.text(playlistKey), .text(self.kindCode(kind))] + slice.map { Bound.text($0) }) { stmt in
+                    guard let key = self.text(stmt, 0), let item = self.decodeRow(stmt, 1) else { return }
+                    out[key, default: []].append(item)
                 }
             }
             return out

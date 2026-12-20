@@ -1,0 +1,9 @@
+{"MediaContainer": {"size": 2, "totalSize": 2, "Metadata": [
+  {"ratingKey": "105", "type": "movie", "title": "Last Train to Lakeside", "year": 2018, "duration": 7050000,
+   "viewOffset": 1800000, "lastViewedAt": 1765913600, "Guid": [{"id": "tmdb://900105"}],
+   "Media": [{"Part": [{"key": "/library/parts/105/file.mp4"}]}]},
+  {"ratingKey": "2010201", "type": "episode", "title": "Episode 1", "index": 1, "parentIndex": 2, "year": 2020,
+   "duration": 2700000, "viewOffset": 900000, "lastViewedAt": 1765956800, "grandparentRatingKey": "201",
+   "grandparentTitle": "Prairie Doctors", "grandparentThumb": "/library/metadata/201/thumb/1",
+   "Media": [{"Part": [{"key": "/library/parts/2010201/file.mp4"}]}]}
+]}}

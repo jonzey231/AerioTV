@@ -40,6 +40,8 @@ struct WelcomeView: View {
         case addProfiles(String)
         /// "Set up from another device": this device receives a playlist and profiles.
         case receiveSetup
+        /// Optional last step: Plex sign-in and the request server (MediaSetupRules).
+        case mediaServer(String?)
     }
     @State private var stage: Stage = .welcome
 
@@ -240,12 +242,24 @@ struct WelcomeView: View {
             .navigationBarHidden(true)
         case .addProfiles(let pid):
             AddProfilesStepView(playlistId: pid, onboarding: true, onSetUpTv: setUpTvAction(pid)) {
-                finish("add profiles done")
+                toMediaServerStep(pid, "add profiles done")
             }
             #if os(iOS)
             .sheet(item: $setUpTvFor) { s in SetUpTvView(server: s) { setUpTvFor = nil } }
             #endif
+        case .mediaServer(let pid):
+            MediaServerSetupStepView(playlistId: pid) { finish("media server step done") }
         }
+    }
+
+    /// The media server step, unless this device is for children only or already connected.
+    private func toMediaServerStep(_ pid: String?, _ why: String) {
+        if MediaSetupRules.shows(childOnly: childOnly, plexConnected: MediaServerManager.shared.plexConnected) {
+            debugLog("[SYNC] chain: media server step (\(why))")
+            stage = .mediaServer(pid)
+            return
+        }
+        finish(why)
     }
 
     /// iPhone and iPad only; Apple TV receives a setup, it never sends one.
@@ -285,7 +299,7 @@ struct WelcomeView: View {
             stage = .addProfiles(d.id.uuidString)
             return
         }
-        finish(why)
+        toMediaServerStep(nil, why)
     }
 
     private var welcomeBody: some View {
@@ -606,7 +620,7 @@ struct WelcomeView: View {
             return
         }
         enableAfterConnect = false
-        finish("connected")
+        toMediaServerStep(nil, "connected")
     }
 
     /// The active playlist loads under the cover (MainTabView); wait for it (bounded).

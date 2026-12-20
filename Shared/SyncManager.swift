@@ -1023,6 +1023,7 @@ final class SyncManager: ObservableObject {
             debugLog("🔵 SyncManager.pushPrefs: skipped (enabled=\(isSyncEnabled), merging=\(isMerging))")
             return
         }
+        pushMediaServers()
         let built = buildPreferencesDict()
         let changed = prefsChanged(built)
         // Recorded before the read-before-push gate: a change made before the
@@ -1411,6 +1412,7 @@ final class SyncManager: ObservableObject {
         doApplyPreferences(prefs: prefs)
         mergeRemoteWatchProgress(watchProgress)
         mergeRemoteReminders(reminders)
+        pullMediaServers()
         noteMerged("iCloud change")
     }
 
@@ -1632,6 +1634,20 @@ final class SyncManager: ObservableObject {
     /// its change time then (PrefsLaneMerge), so a setting carries the time
     /// the user changed it, not the time of the next push.
     private var settingsLookPending = false
+    /// The media server setup last sent to iCloud, so a change to it is seen.
+    private var mediaSignature = ""
+
+    /// The media server setup rides its own iCloud key; the Plex sign-in goes with credential sync.
+    private func pushMediaServers() {
+        mediaSignature = MediaSharedStore.signature()
+        MediaServerManager.shared.pushToICloud(credentials: SyncCategory.credentials.isEnabled)
+    }
+
+    private func pullMediaServers() {
+        Task { @MainActor in
+            await MediaServerManager.shared.pullFromICloud(credentials: SyncCategory.credentials.isEnabled)
+        }
+    }
 
     private func handleUserDefaultsChange() {
         guard isSyncEnabled, !isMerging, !settingsLookPending else { return }
@@ -1641,6 +1657,7 @@ final class SyncManager: ObservableObject {
                 let mgr = SyncManager.shared
                 mgr.settingsLookPending = false
                 guard mgr.isSyncEnabled, !mgr.isMerging, !ProfileManager.shared.nonDefaultActive() else { return }
+                if MediaSharedStore.signature() != mgr.mediaSignature { mgr.pushMediaServers() }
                 let before = UserDefaults.standard.dictionary(forKey: SyncManager.prefsKeyTimesKey) as? [String: TimeInterval] ?? [:]
                 let now = Date().timeIntervalSince1970
                 let after = mgr.localPrefKeys(mgr.buildPreferencesDict(includeBlobs: false), now: now).times
@@ -2622,6 +2639,7 @@ final class SyncManager: ObservableObject {
         // are the slow part of a pull, so the indicator is up for their
         // whole duration and clears on the last one.
         beginActivity(.pulling)
+        pullMediaServers()
         Task { @MainActor in
             let servers   = NSUbiquitousKeyValueStore.default.array(forKey: sKey) as? [[String: Any]]
             let prefs     = NSUbiquitousKeyValueStore.default.dictionary(forKey: pKey)

@@ -1,0 +1,9 @@
+{"pageInfo": {"pages": 1, "page": 1, "results": 5}, "results": [
+  {"id": 1, "type": "movie", "status": 2, "media": {"tmdbId": 900110, "mediaType": "movie", "status": 2}, "seasons": []},
+  {"id": 2, "type": "movie", "status": 2, "media": {"tmdbId": 900111, "mediaType": "movie", "status": 3,
+     "downloadStatus": [{"size": 4000000000, "sizeLeft": 1000000000, "timeLeft": "01:30:00"}]}, "seasons": []},
+  {"id": 3, "status": 2, "media": {"tmdbId": 900205, "mediaType": "tv", "status": 2}, "seasons": [{"seasonNumber": 1, "status": 2}]},
+  {"id": 4, "type": "tv", "status": 2, "media": {"tmdbId": 900202, "mediaType": "tv", "status": 4},
+     "seasons": [{"seasonNumber": 1, "status": 5}, {"seasonNumber": 2, "status": 5}]},
+  {"id": 5, "type": "tv", "media": {"tmdbId": 1}}
+]}

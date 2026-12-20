@@ -41,6 +41,11 @@ struct SettingsView: View {
     /// Follow-up 12: a Child sees exactly Android's Child Settings (RoleRules
     /// CHILD_SETTINGS_SECTIONS plus Manage Profiles); nothing about playlists.
     @ObservedObject private var profileManager = ProfileManager.shared
+    /// Plex and Seerr: the Media Server row's subtitle follows what is connected.
+    @ObservedObject private var mediaServer = MediaServerManager.shared
+    private var mediaServerSubtitle: String {
+        MediaServerCopy.subtitle(plex: mediaServer.plexConnected, seerr: mediaServer.seerrConnected)
+    }
     private var isChild: Bool { profileManager.activeRoleNow == .child }
     private func shows(_ d: SettingsDestination) -> Bool {
         RoleRules.settingsSectionVisible(profileManager.activeRoleNow, d.rawValue)
@@ -640,6 +645,15 @@ struct SettingsView: View {
                         .buttonStyle(PressableButtonStyle())
                         #endif
                         }
+                        if shows(.mediaServer) {
+                        NavigationLink(destination: MediaServerSettingsView()) {
+                            SettingsRow(icon: "externaldrive.connected.to.line.below.fill", iconColor: .accentPrimary,
+                                        title: "Media Server", subtitle: mediaServerSubtitle)
+                        }
+                        #if os(iOS)
+                        .buttonStyle(PressableButtonStyle())
+                        #endif
+                        }
                         if shows(.dvr) {
                         NavigationLink(destination: DVRSettingsView()) {
                             SettingsRow(icon: "record.circle", iconColor: .red,
@@ -815,6 +829,7 @@ struct SettingsView: View {
                 case .category(.liveTV):         LiveTVSettingsView()
                 case .category(.player):         PlayerSettingsView()
                 case .category(.moviesTV):       MoviesTVSettingsView()
+                case .category(.mediaServer):    MediaServerSettingsView()
                 case .category(.dvr):            DVRSettingsView()
                 case .category(.appearance):     AppearanceSettingsView()
                 case .category(.general):        GeneralSettingsView()
@@ -854,6 +869,7 @@ struct SettingsView: View {
                 case .category(.liveTV):         LiveTVSettingsView()
                 case .category(.player):         PlayerSettingsView()
                 case .category(.moviesTV):       MoviesTVSettingsView()
+                case .category(.mediaServer):    MediaServerSettingsView()
                 case .category(.dvr):            DVRSettingsView()
                 case .category(.appearance):     AppearanceSettingsView()
                 case .category(.general):        GeneralSettingsView()
@@ -1127,6 +1143,10 @@ struct SettingsView: View {
                     padSidebarRow(.moviesTV, icon: "film.fill", iconColor: .accentPrimary,
                                   title: "Movies & TV Shows", subtitle: "Library refresh, posters")
                 }
+                if shows(.mediaServer) {
+                    padSidebarRow(.mediaServer, icon: "externaldrive.connected.to.line.below.fill", iconColor: .accentPrimary,
+                                  title: "Media Server", subtitle: mediaServerSubtitle)
+                }
                 if shows(.dvr) {
                     padSidebarRow(.dvr, icon: "record.circle", iconColor: .red,
                                   title: "DVR", subtitle: "Recordings, buffers, storage")
@@ -1190,6 +1210,7 @@ struct SettingsView: View {
         case .category(.liveTV):         LiveTVSettingsView()
         case .category(.player):         PlayerSettingsView()
         case .category(.moviesTV):       MoviesTVSettingsView()
+                case .category(.mediaServer):    MediaServerSettingsView()
         case .category(.dvr):            DVRSettingsView()
         case .category(.appearance):     AppearanceSettingsView()
         case .category(.general):        GeneralSettingsView()
@@ -1348,6 +1369,9 @@ struct SettingsView: View {
             id: "movies-tv", route: .category(.moviesTV), label: "Movies & TV Shows",
             icon: "film.fill", iconColor: .accentPrimary, subtitle: "Library refresh, posters"))
         items.append(TVSettingsRailItem(
+            id: "media-server", route: .category(.mediaServer), label: "Media Server",
+            icon: "externaldrive.connected.to.line.below.fill", iconColor: .accentPrimary, subtitle: mediaServerSubtitle))
+        items.append(TVSettingsRailItem(
             id: "dvr", route: .category(.dvr), label: "DVR",
             icon: "record.circle", iconColor: .red, subtitle: "Recordings, buffers, storage"))
         items.append(TVSettingsRailItem(
@@ -1408,6 +1432,7 @@ struct SettingsView: View {
         case .category(.liveTV):         LiveTVSettingsView()
         case .category(.player):         PlayerSettingsView()
         case .category(.moviesTV):       MoviesTVSettingsView()
+                case .category(.mediaServer):    MediaServerSettingsView()
         case .category(.dvr):            DVRSettingsView()
         case .category(.appearance):     AppearanceSettingsView()
         case .category(.general):        GeneralSettingsView()

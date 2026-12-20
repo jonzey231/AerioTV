@@ -256,6 +256,279 @@ struct VODDetailView: View {
     private var allEpisodeProgress: [WatchProgress]
     @Environment(\.dismiss) private var dismiss
 
+    @ObservedObject private var playlistWatch = MediaPlaylistWatch.shared
+    @ObservedObject private var mediaServer = MediaServerManager.shared
+    /// What Plex and the request server add to this page.
+    @StateObject private var titleSources = PlaylistTitleSources()
+    @State private var watchlisted = false
+    /// The request page, opened from Get on Plex.
+    @State private var requestPage: SeerrTitle?
+    /// Plex's page for this show, opened from Episodes on Plex.
+    @State private var plexEpisodes: ServerItem?
+    @State private var plexPlaying: PlexPlayTarget?
+    /// Set once the person picks a season, so a late resume target does not move them off it.
+    @State private var seasonPicked = false
+    /// The phone's synopsis opened past four lines.
+    @State private var plotExpanded = false
+    #if os(iOS)
+    @Environment(\.openURL) private var openURL
+    #endif
+
+    /// A play button always says where it plays from.
+    private func playLabel(_ plain: String) -> String { "\(plain) from Playlist" }
+
+    /// The episode the primary button plays: the newest unfinished
+    /// progress row of this series; if the newest row is finished, the
+    /// episode after it; else the first episode. `resuming` says whether a
+    /// saved position applies.
+    private var tvSeriesTarget: (episode: VODEpisode, resuming: Bool, label: String)? {
+        guard let series = fullSeries else { return nil }
+        let ordered = series.seasons
+            .sorted { $0.seasonNumber < $1.seasonNumber }
+            .flatMap { $0.episodes.sorted { $0.episodeNumber < $1.episodeNumber } }
+        guard !ordered.isEmpty else { return nil }
+        // This device's rows with Plex's newer marks laid over them, so a show watched in Plex
+        // resumes where Plex left off.
+        let marks = progressByEpisodeID
+        let newest = ordered.indices.compactMap { i in marks[ordered[i].id].map { (i, $0) } }
+            .max { $0.1.updatedMs < $1.1.updatedMs }
+        if let newest {
+            let (idx, mark) = newest
+            if !mark.isFinished {
+                let ep = ordered[idx]
+                return (ep, true, "Resume S\(ep.seasonNumber) E\(ep.episodeNumber)")
+            }
+            if idx + 1 < ordered.count {
+                let ep = ordered[idx + 1]
+                return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)")
+            }
+        }
+        let ep = ordered[0]
+        return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)")
+    }
+
+    /// Starts this page's title when "Play from Playlist" was pressed on another page.
+    private func autoPlayIfAsked() async {
+        guard MediaAutoPlay.pendingID == item.id else { return }
+        MediaAutoPlay.pendingID = nil
+        if item.type == .movie {
+            guard let movie = fullMovie ?? item.movie,
+                  let url = versionedMovieURL(movie) ?? movie.streamURL else { return }
+            await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name))
+        } else if let target = tvSeriesTarget {
+            playEpisode(target.episode)
+        }
+    }
+
+    // MARK: - Title header
+    //
+    // The same parts on every movie and show page (Android TitleDetailParts): where it plays from
+    // as badges, a play button per source, then the round actions (phone) or the row beside the
+    // play buttons and More (TV). Ported from the Android app, 2026-12-18.
+
+    private var titleName: String { VODDisplayItem.strippingTrailingYears(item.name) }
+    private var titleYear: Int? { Int(item.releaseYear) }
+    private var titleTMDBID: String? {
+        let raw = item.type == .movie ? (fullMovie ?? item.movie)?.tmdbID : (fullSeries ?? item.series)?.tmdbID
+        return (raw?.isEmpty ?? true) ? nil : raw
+    }
+    /// Plex's copy of this title, when Plex is connected and has it.
+    private var plexCopy: ServerItem? {
+        mediaServer.plexCopy(isMovie: item.type == .movie, title: titleName, year: titleYear, tmdbId: titleTMDBID)
+    }
+    private var movieResumeMs: Int64 {
+        Int64(WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString) ?? 0)
+    }
+    private var movieDurationMs: Int64 {
+        let local = Int64(WatchProgressManager.snapshot(vodID: item.id, serverID: item.serverID.uuidString)?.durationMs ?? 0)
+        return local > 0 ? local : (plexCopy?.durationMs ?? 0)
+    }
+    /// This show's progress rows on this device.
+    private var seriesProgressRows: [WatchProgress] {
+        guard item.type == .series else { return [] }
+        return allEpisodeProgress.filter { $0.seriesID == item.id }
+    }
+
+    /// Year, runtime (movies) and the first genre.
+    private var detailMeta: [String] {
+        var parts: [String] = []
+        if !mergedYear.isEmpty { parts.append(mergedYear) }
+        if item.type == .movie, !mergedRuntime.isEmpty { parts.append(mergedRuntime) }
+        if let g = mergedGenre.components(separatedBy: CharacterSet(charactersIn: ",/|")).first?
+            .trimmingCharacters(in: .whitespaces), !g.isEmpty { parts.append(g) }
+        return parts
+    }
+    /// One decimal, like the grid card: a provider sends "4.333".
+    private var detailRating: String? {
+        let r = mergedRating
+        guard !r.isEmpty else { return nil }
+        return Double(r).map { String(format: "%.1f", $0) } ?? r
+    }
+    private var ratingIsTMDB: Bool { !(tmdbDetails?.voteAverage ?? "").isEmpty || art.rating(for: item) != nil }
+
+    private var detailBadges: [String] {
+        var badges = [DetailCopy.sourceBadge(onServer: plexCopy != nil, inPlaylist: true)]
+        if let action = titleSources.requestAction, let status = DetailCopy.statusBadge(action) { badges.append(status) }
+        return badges
+    }
+
+    private var detailStatus: DetailStatus? {
+        titleSources.requestAction.flatMap { DetailCopy.statusCard($0, now: Date()) }
+    }
+
+    private var detailPlays: [DetailPlay] {
+        var plays: [DetailPlay] = []
+        if item.type == .movie {
+            let movie = fullMovie ?? item.movie
+            let url = movie.flatMap { versionedMovieURL($0) ?? $0.streamURL }
+            let resume = movieResumeMs
+            let duration = movieDurationMs
+            plays.append(DetailPlay(
+                label: isResolvingURL ? "Loading…" : playLabel(resume > 0 ? "Resume" : "Play"),
+                detail: resume > 0 ? DetailCopy.timeLeft(positionMs: resume, durationMs: duration) : nil,
+                progress: resume > 0 ? DetailCopy.progress(positionMs: resume, durationMs: duration) : nil
+            ) {
+                // GH #63 diagnosis: log EVERY press so a silent guard-return is
+                // distinguishable from focus never reaching the button.
+                debugLog("[VOD-Play] pressed url=\(url?.absoluteString ?? "NIL") resolving=\(isResolvingURL)")
+                guard let url, let movie, !isResolvingURL else { return }
+                Task { await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name)) }
+            })
+            if let copy = plexCopy {
+                let resuming = copy.viewOffsetMs > 0 && copy.viewCount == 0
+                plays.append(DetailPlay(
+                    label: "Play from \(DetailCopy.server)",
+                    detail: resuming ? DetailCopy.timeLeft(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil,
+                    progress: resuming ? DetailCopy.progress(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil
+                ) { plexPlaying = PlexPlayTarget(item: copy, startMs: copy.viewOffsetMs) })
+            }
+        } else {
+            if let target = tvSeriesTarget {
+                plays.append(DetailPlay(label: playLabel(target.label)) { playEpisode(target.episode) })
+            } else if usesTVMovieLayout {
+                // TV keeps a button to stand on while the episodes load.
+                plays.append(DetailPlay(label: isLoadingDetail ? "Loading…" : playLabel("Play")) {})
+            }
+            if let next = titleSources.serverNext {
+                let ep = next.item
+                plays.append(DetailPlay(
+                    label: "\(next.resuming ? "Resume" : "Play") S\(ep.season ?? 0) E\(ep.episode ?? 0) from \(DetailCopy.server)"
+                ) { plexPlaying = PlexPlayTarget(item: ep, startMs: ep.viewOffsetMs) })
+            }
+        }
+        return plays
+    }
+
+    private var trailerLink: URL? {
+        trailerURL(from: fullMovie?.youtubeTrailer ?? fullSeries?.youtubeTrailer ?? "")
+    }
+    private var tmdbLink: URL? {
+        tmdbURL(from: titleTMDBID ?? "", type: item.type)
+    }
+
+    /// A trailer or the TMDB page: a QR code on TV (no browser there), the browser elsewhere.
+    private func openDetailLink(_ url: URL, trailer: Bool) {
+        #if os(tvOS)
+        qrLink = trailer
+            ? QRLink(id: "trailer", title: "Trailer", subtitle: "Scan with your phone to watch the trailer on YouTube.",
+                     icon: "play.rectangle.fill", url: url)
+            : QRLink(id: "tmdb", title: "View on TMDB", subtitle: "Scan with your phone to view this title on TMDB.",
+                     icon: "info.circle.fill", url: url)
+        #else
+        openURL(url)
+        #endif
+    }
+
+    /// The actions every playlist title page offers, in the order they appear.
+    private var detailActions: [DetailAction] {
+        var list: [DetailAction] = []
+        list.append(DetailAction(label: watchlisted ? "On Watchlist" : "Watchlist",
+                                 icon: watchlisted ? .watchlistOn : .watchlistAdd, tvRow: true) {
+            WatchlistManager.toggle(item)
+            watchlisted = WatchlistManager.contains(item)
+        })
+        if item.type == .series, let copy = plexCopy {
+            list.append(DetailAction(label: "Episodes on \(DetailCopy.server)", icon: .episodes) { plexEpisodes = copy })
+        }
+        if titleSources.requestAction == .request, mediaServer.mayRequest, let title = titleSources.requestTitle {
+            list.append(DetailAction(label: DetailCopy.getOnServer, icon: .request, accent: true, tvRow: true) {
+                requestPage = title
+            })
+        }
+        if let url = trailerLink {
+            list.append(DetailAction(label: "Trailer", icon: .trailer) { openDetailLink(url, trailer: true) })
+        }
+        if item.type == .movie {
+            if movieResumeMs > 0 {
+                list.append(DetailAction(label: "Start Over", icon: .startOver) {
+                    let movie = fullMovie ?? item.movie
+                    guard let movie, let url = versionedMovieURL(movie) ?? movie.streamURL, !isResolvingURL else { return }
+                    Task { await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name), fromStart: true) }
+                })
+            }
+        } else if let target = tvSeriesTarget, target.resuming {
+            list.append(DetailAction(label: "Start Over", icon: .startOver) { playEpisode(target.episode, fromStart: true) })
+        }
+        if versionProviders.count > 1 {
+            let current = selectedVersion.map { label(for: $0) } ?? "Auto"
+            list.append(DetailAction(label: "Version: \(current)", icon: .version) { versionPickerPresented = true })
+        }
+        if let url = tmdbLink {
+            list.append(DetailAction(label: "View on TMDB", icon: .info) { openDetailLink(url, trailer: false) })
+        }
+        if let remove = removeFromContinue {
+            list.append(DetailAction(label: "Remove from Continue Watching", icon: .remove, danger: true, action: remove))
+        }
+        return list
+    }
+
+    /// Takes this title off Continue Watching, here and for Plex's copy. Nil when it is not there.
+    private var removeFromContinue: (() -> Void)? {
+        let copy = plexCopy
+        if item.type == .movie {
+            let onPlex = copy.map { mediaServer.isInContinue(movie: $0.ratingKey) } ?? false
+            guard movieResumeMs > 0 || onPlex else { return nil }
+            return {
+                WatchProgressManager.delete(vodID: item.id, serverID: item.serverID.uuidString)
+                if let copy, onPlex { mediaServer.hideFromContinue(movie: copy.ratingKey, lastViewedAt: copy.lastViewedAt) }
+                refocusFirstButton()
+            }
+        }
+        let rows = seriesProgressRows
+        let onPlex = copy.map { mediaServer.isInContinue(show: $0.ratingKey) } ?? false
+        guard rows.contains(where: { !$0.isFinished }) || onPlex else { return nil }
+        // Read before any row goes: a deleted row cannot be read.
+        let keys = rows.map { (vodID: $0.vodID, serverID: $0.serverID) }
+        return {
+            for key in keys { WatchProgressManager.delete(vodID: key.vodID, serverID: key.serverID) }
+            if let copy, onPlex { mediaServer.hideFromContinue(show: copy.ratingKey, lastViewedAt: copy.lastViewedAt) }
+            refocusFirstButton()
+        }
+    }
+
+    private func refocusFirstButton() {
+        #if os(tvOS)
+        playFocused = true
+        #endif
+    }
+
+    /// Reloads what Plex and the request server add whenever the library or a request moves on.
+    private var titleSourcesKey: String {
+        let requests = mediaServer.openRequests.map { "\($0.title.key)\($0.percent ?? -1)" }.joined(separator: ",")
+        return "\(titleTMDBID ?? "")|\(mediaServer.libraryLoaded)|\(mediaServer.plexMovies.count)|\(mediaServer.plexShows.count)|\(requests)|\(seriesProgressRows.isEmpty)"
+    }
+
+    #if os(iOS)
+    /// Phone and iPad: the poster hero, the play buttons and the round actions.
+    private var phoneHeader: some View {
+        DetailPhoneHeader(
+            backdrop: DetailArt(url: detailBackdropURL ?? detailPosterURL, headers: serverHeaders(), fromPlaylist: true),
+            poster: DetailArt(url: detailPosterURL, headers: serverHeaders(), fromPlaylist: true),
+            title: item.displayName, meta: detailMeta, rating: detailRating,
+            ratingLabel: ratingIsTMDB ? "TMDB" : nil, badges: detailBadges,
+            plays: detailPlays, status: detailStatus, actions: detailActions)
+    }
+    #endif
     @State private var fullMovie: VODMovie?
     @State private var fullSeries: VODSeries?
     /// TMDB poster fallback when the provider gave this VOD item no
@@ -356,7 +629,9 @@ struct VODDetailView: View {
                         if item.type == .series { tvSeasonsSection }
                         #endif
                     } else {
-                        heroSection
+                        #if os(iOS)
+                        phoneHeader
+                        #endif
                         infoSection
                     }
                     castCrewSection
@@ -471,17 +746,42 @@ struct VODDetailView: View {
         }
         .task {
             await loadDetail()
+            noteMediaServerOpened()
+            await autoPlayIfAsked()
             await loadVersionProviders()
             // Provider-info has settled once loadDetail() returns (the
             // task is sequential), satisfying the backfill's settled gate.
             await loadTMDBDetailsIfNeeded()
             await loadTMDBCreditsIfNeeded()
             await loadTMDBPosterIfNeeded()
-            #if os(tvOS)
+            // The phone's hero has a backdrop now too (Android parity, 2026-12-18).
             await loadTMDBBackdropIfNeeded()
-            #endif
             await loadRelatedIfNeeded()
         }
+        .task(id: titleSourcesKey) {
+            await titleSources.load(isMovie: item.type == .movie, title: titleName, year: titleYear,
+                                    tmdbId: titleTMDBID, watching: !seriesProgressRows.isEmpty)
+        }
+        .onAppear { watchlisted = WatchlistManager.contains(item) }
+        .onChange(of: seasonSeatKey) { _, _ in seatSelectedSeason() }
+        // Plex's library can finish loading after the page opened; link the title then.
+        .onChange(of: mediaServer.libraryLoaded) { _, loaded in
+            if loaded { noteMediaServerOpened() }
+        }
+        .confirmationDialog("Version", isPresented: $versionPickerPresented, titleVisibility: .visible) {
+            // A leading checkmark marks the active choice.
+            Button(selectedVersion == nil ? "✓ Auto (recommended)" : "Auto (recommended)") {
+                rememberVersion(nil)
+            }
+            ForEach(versionProviders) { rel in
+                Button(selectedVersion?.id == rel.id ? "✓ \(label(for: rel))" : label(for: rel)) {
+                    rememberVersion(rel)
+                }
+            }
+        }
+        .sheet(item: $requestPage) { title in NavigationStack { SeerrTitleView(title: title) } }
+        .sheet(item: $plexEpisodes) { show in NavigationStack { PlexDetailView(item: show) } }
+        .fullScreenCover(item: $plexPlaying) { PlexPlayerView(target: $0) }
         #if os(tvOS)
         .fullScreenCover(item: $bioPerson) { person in
             PersonBioSheet(person: person, resolve: resolveKnownFor)
@@ -570,7 +870,6 @@ struct VODDetailView: View {
         let url: URL
     }
     @State private var qrLink: QRLink?
-    @State private var tvVersionPickerPresented = false
     #endif
     /// "Related" strip: TMDB recommendations narrowed to the library
     /// (tvOS and iPhone).
@@ -593,7 +892,7 @@ struct VODDetailView: View {
 
     @MainActor
     private func loadTMDBBackdropIfNeeded() async {
-        guard usesTVMovieLayout, tmdbBackdropURL == nil,
+        guard item.type == .movie || item.type == .series, tmdbBackdropURL == nil,
               TMDBArtCache.shared.backdropURL(for: item) == nil,
               TMDBPosters.isEnabled, let apiKey = TMDBPosters.apiKey else { return }
         tmdbBackdropURL = await TMDBService.backdropURL(for: item, apiKey: apiKey)
@@ -671,6 +970,14 @@ struct VODDetailView: View {
         seasonInfo[ep.seasonNumber]?[ep.episodeNumber]
     }
 
+    /// Card title: the provider's own episode title when it says more than
+    /// the show's name, else TMDB's, else "Episode N".
+    private func episodeTitle(_ ep: VODEpisode) -> String {
+        let own = ep.cleanedTitle(showName: item.name)
+        if own.count > 2 { return own }
+        return info(for: ep)?.name ?? "Episode \(ep.episodeNumber)"
+    }
+
     /// Episode thumbnail: TMDB still first (Logan 2026-09-04), provider
     /// thumbnail as fallback. Android SeriesDetailScreen.episodeStill.
     private func episodeStillURL(_ ep: VODEpisode) -> URL? {
@@ -685,176 +992,17 @@ struct VODDetailView: View {
     /// left the card, so Down from a card had nowhere to land (Logan
     /// 2026-09-04: could not reach Cast & Crew).
     @State private var peopleEpisodeID: String?
-    private var tvResumeMs: Int32 {
-        WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString) ?? 0
-    }
-    private var tvTrailerURL: URL? {
-        trailerURL(from: fullMovie?.youtubeTrailer ?? fullSeries?.youtubeTrailer ?? "")
-    }
-    private var tvTMDBURL: URL? {
-        let rawID = fullMovie?.tmdbID ?? fullSeries?.tmdbID
-            ?? item.movie?.tmdbID ?? item.series?.tmdbID ?? ""
-        return rawID.isEmpty ? nil : tmdbURL(from: rawID, type: item.type)
-    }
-
     private var tvMovieHero: some View {
-        ZStack(alignment: .leading) {
-            GeometryReader { geo in
-                if let url = tvHeroURL {
-                    AuthPosterImage(url: url, headers: serverHeaders(), placeholder: .clear, maxPixel: 1920)
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else {
-                    Color.clear
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            LinearGradient(
-                stops: [
-                    .init(color: Color.appBackground, location: 0),
-                    .init(color: Color.appBackground, location: 0.12),
-                    .init(color: Color.appBackground.opacity(0.92), location: 0.38),
-                    .init(color: Color.appBackground.opacity(0.35), location: 0.7),
-                    .init(color: Color.appBackground.opacity(0.05), location: 1)
-                ],
-                startPoint: .leading, endPoint: .trailing)
-            LinearGradient(
-                stops: [
-                    .init(color: Color.appBackground.opacity(0), location: 0.55),
-                    .init(color: Color.appBackground, location: 1)
-                ],
-                startPoint: .top, endPoint: .bottom)
-            tvHeroCopy
+        TVDetailHero(art: DetailArt(url: tvHeroURL, headers: serverHeaders(), fromPlaylist: true),
+                     title: item.displayName, meta: detailMeta, rating: detailRating, plot: mergedPlot,
+                     badges: detailBadges) {
+            // Play, Watchlist and Get on Plex in the row; the rest in More, so none is clipped.
+            TVDetailButtons(plays: detailPlays, status: detailStatus, actions: detailActions,
+                            menuTitle: item.displayName, firstFocus: $playFocused, focusScope: detailFocusNS)
         }
-        .frame(height: 620)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16)
-        .padding(.top, 40)
         .sheet(item: $qrLink) { link in
             TVQRLinkSheet(link: TVQRLink(title: link.title, url: link.url.absoluteString), subtitle: link.subtitle)
         }
-    }
-
-    private var tvHeroCopy: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(item.displayName)
-                .scaledFont(.displayLarge)
-                .foregroundColor(.textPrimary)
-                .lineLimit(2)
-            tvMetaLine
-            let plot = mergedPlot
-            if !plot.isEmpty {
-                Text(plot)
-                    .scaledFont(.bodySmall.subtext())
-                    .foregroundColor(Color.contrastText(.textPrimary.opacity(0.85)))
-                    .lineLimit(4)
-                    .frame(maxWidth: 760, alignment: .leading)
-            }
-            tvActionRow
-        }
-        .padding(40)
-        .frame(maxWidth: 960, alignment: .leading)
-        .frame(maxHeight: .infinity, alignment: .bottom)
-    }
-
-    private var tvMetaParts: [String] {
-        var parts: [String] = []
-        let year = mergedYear
-        if !year.isEmpty { parts.append(year) }
-        if !mergedRuntime.isEmpty { parts.append(mergedRuntime) }
-        if let g = mergedGenre.components(separatedBy: ",").first?
-            .trimmingCharacters(in: .whitespaces), !g.isEmpty { parts.append(g) }
-        return parts
-    }
-
-    @ViewBuilder
-    private var tvMetaLine: some View {
-        let parts = tvMetaParts
-        let rating = mergedRating
-        if !parts.isEmpty || !rating.isEmpty {
-            HStack(spacing: 10) {
-                ForEach(Array(parts.enumerated()), id: \.offset) { idx, part in
-                    if idx > 0 { Text("·").foregroundColor(Color.contrastText(.textTertiary)) }
-                    Text(part)
-                }
-                if !rating.isEmpty {
-                    if !parts.isEmpty { Text("·").foregroundColor(Color.contrastText(.textTertiary)) }
-                    HStack(spacing: 4) {
-                        Image(systemName: "star.fill").scaledFont(.system(size: 18))
-                        Text(rating)
-                    }
-                    .foregroundColor(.accentPrimary)
-                }
-            }
-            .scaledFont(.system(size: 22, weight: .medium).subtext())
-            .foregroundColor(Color.contrastText(.textSecondary))
-        }
-    }
-
-    @ViewBuilder
-    private var tvActionRow: some View {
-        if item.type == .series { tvSeriesActionRow } else { tvMovieActionRow }
-    }
-
-    // MARK: Series: resume target + season/episode strip
-
-    /// The episode the primary button plays: the newest unfinished
-    /// progress row of this series; if the newest row is finished, the
-    /// episode after it; else the first episode. `resuming` says whether a
-    /// saved position applies.
-    private var tvSeriesTarget: (episode: VODEpisode, resuming: Bool, label: String)? {
-        guard let series = fullSeries else { return nil }
-        let ordered = series.seasons
-            .sorted { $0.seasonNumber < $1.seasonNumber }
-            .flatMap { $0.episodes.sorted { $0.episodeNumber < $1.episodeNumber } }
-        guard !ordered.isEmpty else { return nil }
-        let rows = allEpisodeProgress.filter { $0.seriesID == item.id }
-            .sorted { $0.updatedAt > $1.updatedAt }
-        if let newest = rows.first, let idx = ordered.firstIndex(where: { $0.id == newest.vodID }) {
-            if !newest.isFinished {
-                let ep = ordered[idx]
-                return (ep, true, "Resume S\(ep.seasonNumber) E\(ep.episodeNumber)")
-            }
-            if idx + 1 < ordered.count {
-                let ep = ordered[idx + 1]
-                return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)")
-            }
-        }
-        let ep = ordered[0]
-        return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)")
-    }
-
-    private var tvSeriesActionRow: some View {
-        HStack(spacing: 12) {
-            let target = tvSeriesTarget
-            MoviesHeroButton(
-                title: isLoadingDetail ? "Loading…" : (target?.label ?? "Play"),
-                systemImage: "play.fill", isPrimary: true
-            ) {
-                guard let target else { return }
-                playEpisode(target.episode)
-            }
-            .focused($playFocused)
-            .prefersDefaultFocus(true, in: detailFocusNS)
-            if let target, target.resuming {
-                MoviesHeroButton(title: "Play from Beginning", systemImage: "arrow.counterclockwise", isPrimary: false) {
-                    playEpisode(target.episode, fromStart: true)
-                }
-            }
-            tvVersionButton
-            tvTrailerButton
-            tvTMDBButton
-        }
-        .focusSection()
-    }
-
-    /// Card title: the provider's own episode title when it says more than
-    /// the show's name, else TMDB's, else "Episode N".
-    private func episodeTitle(_ ep: VODEpisode) -> String {
-        let own = ep.cleanedTitle(showName: item.name)
-        if own.count > 2 { return own }
-        return info(for: ep)?.name ?? "Episode \(ep.episodeNumber)"
     }
 
     /// Guest stars and key crew for the focused episode.
@@ -902,7 +1050,7 @@ struct VODDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             ForEach(Array(series.seasons.enumerated()), id: \.offset) { idx, season in
-                                Button { selectedSeason = idx } label: {
+                                Button { selectedSeason = idx; seasonPicked = true } label: {
                                     Text("Season \(season.seasonNumber)")
                                         .scaledFont(.system(size: 22, weight: .medium))
                                 }
@@ -949,22 +1097,12 @@ struct VODDetailView: View {
                 }
             }
             .padding(.top, 4)
-            .onAppear { seatSelectedSeason() }
-            .onChange(of: fullSeries?.seasons.count ?? 0) { _, _ in seatSelectedSeason() }
             .onChange(of: focusedEpisodeID) { _, id in if let id { peopleEpisodeID = id } }
             .onChange(of: selectedSeason) { _, _ in peopleEpisodeID = nil }
             .task(id: "\(seriesTMDBID ?? "")|\(selectedSeason)|\(fullSeries?.seasons.count ?? 0)") {
                 await loadSeasonInfoIfNeeded()
             }
         }
-    }
-
-    /// Open on the season that holds the resume target.
-    private func seatSelectedSeason() {
-        guard let series = fullSeries, let target = tvSeriesTarget,
-              let idx = series.seasons.firstIndex(where: { $0.seasonNumber == target.episode.seasonNumber })
-        else { return }
-        selectedSeason = idx
     }
 
     /// Long press on an episode card. Watched writes a finished row (kept
@@ -978,80 +1116,8 @@ struct VODDetailView: View {
                 seriesID: ep.seriesID, seasonNumber: ep.seasonNumber, episodeNumber: ep.episodeNumber)
         } else {
             WatchProgressManager.delete(vodID: ep.id, serverID: ep.serverID.uuidString)
+            MediaPlaylistWatch.shared.marked(vodID: ep.id, watched: false)
         }
-    }
-
-    // MARK: Shared action-row buttons
-
-    @ViewBuilder
-    private var tvVersionButton: some View {
-        if versionProviders.count > 1 {
-            let currentLabel = selectedVersion.map { label(for: $0) } ?? "Auto"
-            MoviesHeroButton(title: "Version: \(currentLabel)", systemImage: "square.stack.3d.up", isPrimary: false) {
-                tvVersionPickerPresented = true
-            }
-            .confirmationDialog("Version", isPresented: $tvVersionPickerPresented, titleVisibility: .visible) {
-                Button(selectedVersion == nil ? "✓ Auto (recommended)" : "Auto (recommended)") {
-                    rememberVersion(nil)
-                }
-                ForEach(versionProviders) { rel in
-                    Button(selectedVersion?.id == rel.id ? "✓ \(label(for: rel))" : label(for: rel)) {
-                        rememberVersion(rel)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var tvTrailerButton: some View {
-        if let trailer = tvTrailerURL {
-            MoviesHeroButton(title: "Trailer", systemImage: "play.rectangle.fill", isPrimary: false) {
-                qrLink = QRLink(id: "trailer", title: "Trailer",
-                                subtitle: "Scan with your phone to watch the trailer on YouTube.",
-                                icon: "play.rectangle.fill", url: trailer)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var tvTMDBButton: some View {
-        if let tmdb = tvTMDBURL {
-            MoviesHeroButton(title: "TMDB", systemImage: "info.circle.fill", isPrimary: false) {
-                qrLink = QRLink(id: "tmdb", title: "View on TMDB",
-                                subtitle: "Scan with your phone to view this title on TMDB.",
-                                icon: "info.circle.fill", url: tmdb)
-            }
-        }
-    }
-
-    private var tvMovieActionRow: some View {
-        HStack(spacing: 12) {
-            let movie = fullMovie ?? item.movie
-            let url = movie.flatMap { versionedMovieURL($0) ?? $0.streamURL }
-            let resume = tvResumeMs
-            MoviesHeroButton(
-                title: isResolvingURL ? "Loading…" : (resume > 0 ? "Resume" : "Play"),
-                systemImage: "play.fill", isPrimary: true
-            ) {
-                debugLog("[VOD-Play] pressed url=\(url?.absoluteString ?? "NIL") resolving=\(isResolvingURL)")
-                guard let url, let movie, !isResolvingURL else { return }
-                Task { await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name)) }
-            }
-            .focused($playFocused)
-            .prefersDefaultFocus(true, in: detailFocusNS)
-            if resume > 0 {
-                MoviesHeroButton(title: "Play from Beginning", systemImage: "arrow.counterclockwise", isPrimary: false) {
-                    guard let url, let movie, !isResolvingURL else { return }
-                    Task { await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name),
-                                                   fromStart: true) }
-                }
-            }
-            tvVersionButton
-            tvTrailerButton
-            tvTMDBButton
-        }
-        .focusSection()
     }
 
     #endif
@@ -1127,7 +1193,7 @@ struct VODDetailView: View {
                     HStack(alignment: .top, spacing: 32) {
                         ForEach(relatedItems) { related in
                             Button { pushDetail(related) } label: {
-                                VODPosterCard(item: related, headers: serverHeaders())
+                                VODPosterCard(item: related, headers: serverHeaders(), badge: MediaServerManager.shared.posterBadge(related))
                                     .frame(width: 200)
                             }
                             .buttonStyle(MoviesPosterFocusStyle())
@@ -1166,7 +1232,7 @@ struct VODDetailView: View {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(relatedItems) { related in
                             Button { pushDetail(related) } label: {
-                                VODPosterCard(item: related, headers: serverHeaders())
+                                VODPosterCard(item: related, headers: serverHeaders(), badge: MediaServerManager.shared.posterBadge(related))
                                     .frame(width: 110)
                             }
                             .buttonStyle(.plain)
@@ -1262,158 +1328,37 @@ struct VODDetailView: View {
     }
     #endif
 
-    // MARK: - Hero
-    private var heroSection: some View {
-        ZStack(alignment: .bottomLeading) {
-            // Backdrop or poster as hero.
-            //
-            // v1.6.12: wrapped in `GeometryReader` so the image's
-            // frame is **explicitly** clamped to the container's
-            // proposed width. The previous chain
-            // (`.aspectRatio(contentMode: .fill).frame(maxWidth: .infinity).frame(height: 280)`)
-            // looked correct on a poster image (~0.67 aspect → 187pt
-            // wide at 280pt tall, fits the screen) but the moment the
-            // backdrop image loaded (~1.78 aspect → 498pt wide at
-            // 280pt tall), `.aspectRatio(.fill)` reported that 498pt
-            // as the view's preferred width. `.frame(maxWidth: .infinity)`
-            // accepts up to infinity, so the frame became 498pt,
-            // **wider than the iPhone viewport**. The parent VStack
-            // adopted 498pt, and SwiftUI's positioning of a too-wide
-            // leading-aligned frame inside a narrower ScrollView
-            // viewport bled the entire infoSection past the safe-
-            // area's leading edge, clipping the first letter of every
-            // text row. Forcing `.frame(width: geo.size.width, …)`
-            // here fully detaches the image's natural aspect from the
-            // parent's width math: the frame is exactly the proposed
-            // width, the `.aspectRatio(.fill)` content scales to
-            // fill (overflowing internally), and `.clipped()` trims
-            // the overflow. No upward width propagation, hero looks
-            // identical, layout stays inside the safe area.
-            let heroURL = detailBackdropURL ?? detailPosterURL
-            GeometryReader { geo in
-                AuthPosterImage(url: heroURL, headers: serverHeaders())
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: geo.size.width, height: 280)
-                    .clipped()
-            }
-            .frame(height: 280)
-            .overlay(LinearGradient.heroOverlay)
-
-            HStack(alignment: .bottom, spacing: 14) {
-                // Small poster thumbnail
-                AuthPosterImage(url: detailPosterURL, headers: serverHeaders())
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 80, height: 120)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.displayName)
-                        .scaledFont(.headlineLarge)
-                        .foregroundColor(.textPrimary)
-                        .lineLimit(2)
-
-                    HStack(spacing: 8) {
-                        // v1.6.12: prefer the full-detail year/rating
-                        // when we have it (Dispatcharr now populates
-                        // VODMovie.releaseDate and rating from
-                        // custom_properties), falling back to the
-                        // grid-time `item` snapshot for backwards
-                        // compatibility with Xtream payloads.
-                        // TMDB is the source of truth once matched
-                        // (Logan 2026-11-03); the server fills gaps.
-                        let displayYear = mergedYear
-                        if !displayYear.isEmpty {
-                            Text(displayYear)
-                                .scaledFont(.labelSmall.subtext()).foregroundColor(Color.contrastText(.textSecondary))
-                        }
-                        // Rating, server-wins per the parity spec: the
-                        // provider-info merged rating first, then the grid-row
-                        // snapshot. A server "0"/"0.0" means unrated and is
-                        // dropped; it would otherwise render a starred zero AND
-                        // block the TMDB vote backfill (common on Xtream list
-                        // payloads). TMDB's vote average is last in the chain
-                        // (its own 0.0 was already dropped at parse).
-                        let chosenRating = mergedRating
-                        // One decimal, like the grid card and Android's
-                        // formatRating: a provider sends "4.333".
-                        let displayRating = Double(chosenRating).map { String(format: "%.1f", $0) } ?? chosenRating
-                        if !displayRating.isEmpty {
-                            HStack(spacing: 3) {
-                                Image(systemName: "star.fill")
-                                    .scaledFont(.system(size: 10))
-                                    .foregroundColor(.statusWarning)
-                                Text(displayRating)
-                                    .scaledFont(.labelSmall.subtext()).foregroundColor(Color.contrastText(.textSecondary))
-                            }
-                        }
-                        // v1.6.12: runtime when known (movies only,
-                        // series carry per-episode durations on the
-                        // episode rows, not at the show level).
-                        if !mergedRuntime.isEmpty {
-                            Text(mergedRuntime)
-                                .scaledFont(.labelSmall.subtext()).foregroundColor(Color.contrastText(.textSecondary))
-                        }
-                        if item.type == .movie {
-                            Text("MOVIE")
-                                .scaledFont(.labelSmall.subtext()).foregroundColor(Color.contrastText(.textTertiary))
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.elevatedBackground)
-                                .clipShape(Capsule())
-                        }
-                    }
-
-                    if item.type == .movie, let movie = fullMovie ?? item.movie {
-                        playButton(url: versionedMovieURL(movie) ?? movie.streamURL,
-                                   title: movie.name)
-                    }
-                }
-            }
-            .padding(16)
-        }
-        // Android parity P2 (behavior only): tvOS scrolls by focus and the
-        // hero held no focusable, so once the user descended into the
-        // episode list the title/rating/poster band was unreachable (focus
-        // climbing back up stopped at the first header control ~500pt
-        // below the hero). A plain focus stop on the band gives D-pad Up a
-        // landing spot, and the focus engine scrolls the hero back into
-        // view natively. No action on select; it is a read-only stop.
-        // SERIES ONLY: movies never had the gap (their Play button lives
-        // inside the hero) and nesting a focusable container around an
-        // already-focusable child invites focus-engine surprises.
-        #if os(tvOS)
-        .focusable(item.type == .series)
-        #endif
-    }
-
     // MARK: - Info
     private var infoSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            // Server-wins merge per field: provider value first, TMDB
-            // backfill only when the server left the field blank.
-            let serverPlot = fullMovie?.plot ?? fullSeries?.plot ?? ""
-            let plot = serverPlot.isEmpty ? (tmdbDetails?.overview ?? "") : serverPlot
+            // When a show being watched has its next episode (Android
+            // NextEpisodeNote, phone only).
+            if item.type == .series, let line = titleSources.nextEpisodeLine {
+                Text(line)
+                    .scaledFont(.bodySmall.subtext())
+                    .foregroundColor(Color.contrastText(.textTertiary))
+            }
+            // The synopsis: TMDB's when there is one, as the TV hero shows.
+            let plot = mergedPlot
             if !plot.isEmpty {
-                Text(plot)
-                    .scaledFont(.bodyMedium.subtext())
-                    .foregroundColor(Color.contrastText(.textSecondary))
-                    .lineLimit(4)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(plot)
+                        .scaledFont(.bodyMedium.subtext())
+                        .foregroundColor(Color.contrastText(.textSecondary))
+                        .lineLimit(plotExpanded ? nil : 4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // A long plot stays reachable (Android ExpandablePlot).
+                    if plot.count > 220 {
+                        Button(plotExpanded ? "Less" : "More") { plotExpanded.toggle() }
+                            .scaledFont(.labelMedium.weight(.semibold))
+                            .foregroundColor(.accentPrimary)
+                            .buttonStyle(.plain)
+                    }
+                }
             }
 
-            // v1.8.17: provider-copy picker (Dispatcharr Direct Connect,
-            // multi-provider items only).
-            versionRow
-
-            // v1.6.12: external-link row. Surfaces the YouTube
-            // trailer + a "View on TMDB" link when the underlying
-            // VODMovie carries those identifiers (Dispatcharr's
-            // /provider-info/ populates them; series don't have
-            // either today). Hidden entirely on tvOS, the system
-            // has no browser, and there's no in-app trailer player
-            // yet, so the buttons would be no-ops on Apple TV.
-            #if !os(tvOS)
-            externalLinks
-            #endif
+            // Version, Trailer and View on TMDB are round actions in the
+            // header now (Android parity, 2026-12-18).
 
             let serverGenre = fullMovie?.genre ?? fullSeries?.genre ?? ""
             let genre = serverGenre.isEmpty ? (tmdbDetails?.genres ?? "") : serverGenre
@@ -1543,57 +1488,6 @@ struct VODDetailView: View {
     /// branches on `item.type` because TMDB uses `/movie/<id>` for
     /// films and `/tv/<id>` for shows, same `tmdb_id` namespace,
     /// different web path.
-    #if !os(tvOS)
-    @ViewBuilder
-    private var externalLinks: some View {
-        let rawTrailer = fullMovie?.youtubeTrailer
-            ?? fullSeries?.youtubeTrailer
-            ?? ""
-        let rawTmdbID = fullMovie?.tmdbID
-            ?? fullSeries?.tmdbID
-            ?? ""
-        let trailerURL = trailerURL(from: rawTrailer)
-        let tmdbURL    = tmdbURL(from: rawTmdbID, type: item.type)
-
-        if trailerURL != nil || tmdbURL != nil {
-            HStack(spacing: 10) {
-                if let url = trailerURL {
-                    Link(destination: url) {
-                        externalLinkLabel(icon: "play.rectangle.fill",
-                                          text: "Trailer")
-                    }
-                }
-                if let url = tmdbURL {
-                    Link(destination: url) {
-                        externalLinkLabel(icon: "info.circle.fill",
-                                          text: "View on TMDB")
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    /// Pill-styled label for the external-link row, keeps the
-    /// `Trailer` and `View on TMDB` chips visually consistent and
-    /// centralises the styling so future links (IMDB, etc.) drop
-    /// in with one extra `Link { externalLinkLabel(...) }` call.
-    private func externalLinkLabel(icon: String, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .scaledFont(.system(size: 13, weight: .semibold))
-            Text(text)
-                .scaledFont(.labelMedium)
-        }
-        .foregroundStyle(Color.accentPrimary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(
-            Capsule().fill(Color.elevatedBackground)
-        )
-    }
-
-    #endif
 
     /// Compose the TMDB page URL for a VOD item. `tmdbID` is the
     /// bare numeric ID Dispatcharr stores. TMDB uses different web
@@ -1669,6 +1563,7 @@ struct VODDetailView: View {
                             ForEach(Array(series.seasons.enumerated()), id: \.offset) { idx, season in
                                 Button {
                                     withAnimation(.spring(response: 0.25)) { selectedSeason = idx }
+                                    seasonPicked = true
                                 } label: {
                                     Text("Season \(season.seasonNumber)")
                                         .scaledFont(.labelMedium)
@@ -1711,6 +1606,7 @@ struct VODDetailView: View {
     private func episodeRow(_ ep: VODEpisode) -> some View {
         TVEpisodeRowButton(
             ep: ep,
+            title: episodeTitle(ep),
             stillURL: episodeStillURL(ep),
             headers: serverHeaders(),
             progress: progressByEpisodeID[ep.id]
@@ -1719,39 +1615,47 @@ struct VODDetailView: View {
         }
     }
 
-    /// Lookup from `episode.id` → `WatchProgress` for episodes of
-    /// this series. Only populated for series detail pages; a movie
-    /// item never returns any rows because `allEpisodeProgress` is
-    /// already filtered to `vodType == "episode"` and movies don't
-    /// have a matching `seriesID`.
-    private var progressByEpisodeID: [String: WatchProgress] {
+    /// This device's mark for each episode of this series, with Plex's newer
+    /// mark laid over it, so an episode watched in Plex shows as watched or
+    /// part way here too (Android ServerMarks, 2026-12-18). Empty for a movie.
+    private var progressByEpisodeID: [String: WatchMark] {
         guard item.type == .series else { return [:] }
         let seriesID = item.id
-        var map: [String: WatchProgress] = [:]
+        var map: [String: WatchMark] = [:]
         for wp in allEpisodeProgress where wp.seriesID == seriesID {
-            map[wp.vodID] = wp
+            map[wp.vodID] = WatchMark(positionMs: Int64(wp.positionMs), durationMs: Int64(wp.durationMs),
+                                      isFinished: wp.isFinished,
+                                      updatedMs: Int64(wp.updatedAt.timeIntervalSince1970 * 1000))
+        }
+        for season in fullSeries?.seasons ?? [] {
+            for ep in season.episodes {
+                guard let server = playlistWatch.serverMark(ep.id),
+                      let merged = ServerMarks.merge(local: map[ep.id], server: server) else { continue }
+                map[ep.id] = merged
+            }
         }
         return map
     }
 
-    // MARK: - Helpers
-
-    private func playButton(url: URL?, title: String) -> some View {
-        TVPlayButton(isResolvingURL: isResolvingURL,
-                     label: item.type == .movie && (WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString) ?? 0) > 0 ? "Resume" : "Play") {
-            // GH #63 diagnosis: log EVERY press so a silent guard-return is
-            // distinguishable from focus never reaching the button.
-            debugLog("[VOD-Play] pressed url=\(url?.absoluteString ?? "NIL") resolving=\(isResolvingURL)")
-            guard let url, !isResolvingURL else { return }
-            Task { await resolveAndLaunch(url: url, title: title) }
+    /// Open on the season that holds the resume target, until the person
+    /// picks one. `orFirst`: with no target, the first season.
+    private func seatSelectedSeason(orFirst: Bool = false) {
+        guard !seasonPicked, let series = fullSeries else { return }
+        if let target = tvSeriesTarget,
+           let idx = series.seasons.firstIndex(where: { $0.seasonNumber == target.episode.seasonNumber }) {
+            selectedSeason = idx
+        } else if orFirst, let idx = series.seasons.indices.first {
+            selectedSeason = idx
         }
-        #if os(tvOS)
-        // Movie detail: bind Play to the focus driver + hint it as the scope
-        // default, so the async cast strip can't capture it on open.
-        .focused($playFocused)
-        .prefersDefaultFocus(item.type == .movie, in: detailFocusNS)
-        #endif
     }
+
+    /// Changes when the seasons arrive or the resume target moves (a Plex
+    /// mark read after the page opened).
+    private var seasonSeatKey: String {
+        "\(fullSeries?.seasons.count ?? 0)|\(tvSeriesTarget?.episode.id ?? "")"
+    }
+
+    // MARK: - Helpers
 
     /// One canonical title per episode, shared by the WatchProgress row,
     /// the player and the Continue Watching hero, so the same episode is
@@ -2076,85 +1980,6 @@ struct VODDetailView: View {
     /// "Version" picker row. Renders only when the Dispatcharr server
     /// reports more than one provider copy. "Auto" (nil selection) keeps
     /// server-side priority + failover - the pre-feature default.
-    @ViewBuilder private var versionRow: some View {
-        if versionProviders.count > 1 {
-            let currentLabel = selectedVersion.map { label(for: $0) } ?? "Auto"
-            #if os(tvOS)
-            Button {
-                versionPickerPresented = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "square.stack.3d.up")
-                    Text("Version: \(currentLabel)")
-                        .scaledFont(.bodyMedium)
-                }
-            }
-            .confirmationDialog("Version", isPresented: $versionPickerPresented, titleVisibility: .visible) {
-                // A leading checkmark marks the active choice. iOS's Menu and
-                // Android TV's radio row both show it; this dialog's plain
-                // buttons gave no clue which copy was pinned (Logan,
-                // 2026-08-15) - the only tell was the pill behind the dialog.
-                Button(selectedVersion == nil ? "✓ Auto (recommended)" : "Auto (recommended)") {
-                    rememberVersion(nil)
-                }
-                ForEach(versionProviders) { rel in
-                    Button(selectedVersion?.id == rel.id ? "✓ \(label(for: rel))" : label(for: rel)) {
-                        rememberVersion(rel)
-                    }
-                }
-            }
-            // Same problem the cast strip solves below: Play sits above a tall
-            // band of NON-focusable text (the overview), and a geometric D-pad
-            // Up from here does not land on it. It escapes the whole scroll
-            // view and lands on the top nav bar instead, which reads as "I
-            // can't get back to Play" (Logan, 2026-08-15, Apple TV). Drive
-            // focus to Play directly; other directions fall through, so Down
-            // still reaches the cast strip.
-            .focusSection()
-            .onMoveCommand { direction in
-                if direction == .up, item.type == .movie {
-                    playFocused = true
-                }
-            }
-            #else
-            Menu {
-                Button {
-                    rememberVersion(nil)
-                } label: {
-                    if selectedVersion == nil {
-                        Label("Auto (recommended)", systemImage: "checkmark")
-                    } else {
-                        Text("Auto (recommended)")
-                    }
-                }
-                ForEach(versionProviders) { rel in
-                    Button {
-                        rememberVersion(rel)
-                    } label: {
-                        if selectedVersion?.id == rel.id {
-                            Label(label(for: rel), systemImage: "checkmark")
-                        } else {
-                            Text(label(for: rel))
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.stack.3d.up")
-                    Text("Version: \(currentLabel)")
-                        .scaledFont(.labelMedium)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .scaledFont(.system(size: 10, weight: .semibold))
-                }
-                .foregroundColor(.textPrimary)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.elevatedBackground)
-                .clipShape(Capsule())
-            }
-            #endif
-        }
-    }
-
     /// Resolves any redirects in the proxy URL with auth headers before handing off to the player.
     /// Dispatcharr's /proxy/vod/* endpoints often redirect to a session-based or provider URL.
     /// The player follows redirects but can drop custom headers; resolving first avoids that.
@@ -2506,6 +2331,25 @@ struct VODDetailView: View {
         return true
     }
 
+    /// Lets Plex, when connected, find its copy of this title so progress is reported and resumed.
+    private func noteMediaServerOpened() {
+        guard MediaServerManager.shared.plexConnected else { return }
+        switch item.type {
+        case .movie:
+            let movie = fullMovie ?? item.movie
+            MediaPlaylistWatch.shared.noteMovie(vodID: item.id, title: item.name, releaseYear: item.releaseYear, tmdbId: movie?.tmdbID)
+        case .series:
+            guard let series = fullSeries ?? item.series else { return }
+            let refs = series.seasons.flatMap { $0.episodes }.map {
+                MediaPlaylistWatch.EpisodeRef(videoId: $0.id, season: $0.seasonNumber, episode: $0.episodeNumber)
+            }
+            MediaPlaylistWatch.shared.noteSeries(seriesID: item.id, title: item.name, releaseYear: item.releaseYear,
+                                                 tmdbId: series.tmdbID, refs: refs)
+        case .episode:
+            break
+        }
+    }
+
     private func loadDetail() async {
         guard let server else { return }
 
@@ -2582,9 +2426,7 @@ struct VODDetailView: View {
             // skip the spinner and go straight to seasons.
             if let cached = SeriesDetailCache.entries[item.id] {
                 fullSeries = cached
-                if let idx = cached.seasons.indices.first {
-                    selectedSeason = idx
-                }
+                if !cached.seasons.isEmpty { seatSelectedSeason(orFirst: true) }
                 debugLog("[VOD-Series] view path used cache id=\(item.id) seasons=\(cached.seasons.count)")
                 return
             }
@@ -2608,9 +2450,7 @@ struct VODDetailView: View {
                 debugLog("[VOD-Series] fetchNIL id=\(item.id) elapsed=\(elapsedMs)ms, fullSeries stays at preview (seasons=\(fullSeries?.seasons.count ?? 0))")
             }
             isLoadingDetail = false
-            if let idx = fullSeries?.seasons.indices.first {
-                selectedSeason = idx
-            }
+            seatSelectedSeason(orFirst: true)
         case .episode:
             break
         }
@@ -2624,6 +2464,8 @@ private struct TVEpisodeRowButton: View {
     /// Re-renders on a live theme change (sync apply, profile switch); the Color tokens read ThemeManager.shared directly.
     @ObservedObject private var themeLive = ThemeManager.shared
     let ep: VODEpisode
+    /// The provider's title when usable, else TMDB's, else "Episode N".
+    let title: String
     /// TMDB still first, else the provider thumbnail (`ep.posterURL`).
     let stillURL: URL?
     let headers: [String: String]
@@ -2632,7 +2474,7 @@ private struct TVEpisodeRowButton: View {
     /// at a series detail page (especially from a Top Shelf
     /// deep-link after cross-device sync) can see at a glance which
     /// episode they're in the middle of without scrubbing the list.
-    let progress: WatchProgress?
+    let progress: WatchMark?
     let action: () -> Void
 
     #if os(tvOS)
@@ -2648,8 +2490,8 @@ private struct TVEpisodeRowButton: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("E\(ep.episodeNumber) · \(ep.title)")
-                        .scaledFont(.bodyMedium).foregroundColor(.textPrimary)
+                    Text("E\(ep.episodeNumber) · \(title)")
+                        .scaledFont(.bodyMedium.weight(.semibold)).foregroundColor(.textPrimary)
                         .lineLimit(1)
                     // v1.6.16.x: metadata strip, duration · air date ·
                     // rating. Mirrors what Dispatcharr's web UI shows
@@ -2811,13 +2653,14 @@ extension EnvironmentValues {
 /// Episode card for the series page: 16:9 still with the episode number,
 /// a progress bar and a watched check, title and duration underneath.
 private struct TVEpisodeCard: View {
+    @ObservedObject private var playlistWatch = MediaPlaylistWatch.shared
     /// Re-renders on a live theme change (sync apply, profile switch); the Color tokens read ThemeManager.shared directly.
     @ObservedObject private var themeLive = ThemeManager.shared
     let episode: VODEpisode
     let title: String
     let stillURL: URL?
     let headers: [String: String]
-    let progress: WatchProgress?
+    let progress: WatchMark?
     let action: () -> Void
 
     private var fraction: Double {
@@ -2850,7 +2693,7 @@ private struct TVEpisodeCard: View {
                 }
                 .frame(width: 360, height: 203)
                 .overlay(alignment: .topTrailing) {
-                    if progress?.isFinished == true {
+                    if progress?.isFinished == true || MediaPlaylistWatch.shared.serverWatched(episode.id) {
                         Image(systemName: "checkmark.circle.fill")
                             .scaledFont(.system(size: 24, weight: .semibold))
                             .foregroundColor(.accentPrimary)
@@ -2878,56 +2721,6 @@ private struct TVEpisodeCard: View {
     }
 }
 #endif
-
-private struct TVPlayButton: View {
-    /// Re-renders on a live theme change (sync apply, profile switch); the Color tokens read ThemeManager.shared directly.
-    @ObservedObject private var themeLive = ThemeManager.shared
-    let isResolvingURL: Bool
-    /// "Resume" when the movie has saved progress (Android MovieDetailScreen
-    /// hasResume parity), else "Play".
-    var label: String = "Play"
-    let action: () -> Void
-
-    #if os(tvOS)
-    @FocusState private var isFocused: Bool
-    #endif
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if isResolvingURL {
-                    ProgressView().tint(.white).scaleEffect(0.8)
-                } else {
-                    Image(systemName: "play.fill")
-                }
-                Text(isResolvingURL ? "Loading…" : label)
-            }
-            .scaledFont(.headlineSmall)
-            .foregroundColor(.white)
-            .padding(.horizontal, 20).padding(.vertical, 8)
-            .background(LinearGradient.accentGradient)
-            .clipShape(Capsule())
-            #if os(tvOS)
-            .overlay(
-                Capsule()
-                    .stroke(isFocused ? Color.white : .clear, lineWidth: 2.5)
-            )
-            .shadow(color: isFocused ? Color.accentPrimary.opacity(0.6) : .clear, radius: 10, y: 4)
-            .scaleEffect(isFocused ? 1.08 : 1.0)
-            .animation(.easeInOut(duration: 0.15), value: isFocused)
-            #endif
-        }
-        #if os(tvOS)
-        // Play CTA draws its own capsule focus highlight above, so
-        // suppress the button style's ring to avoid a nested rectangle.
-        .buttonStyle(TVNoHighlightButtonStyle(drawsFocusRing: false))
-        .focused($isFocused)
-        #else
-        .buttonStyle(.plain)
-        #endif
-        .disabled(isResolvingURL)
-    }
-}
 
 // MARK: - Identifiable URL wrapper (avoids global retroactive conformance on URL)
 struct IdentifiableURL: Identifiable {

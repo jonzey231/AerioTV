@@ -56,6 +56,8 @@ struct PhoneMediaPage: View {
     @ObservedObject private var themeLive = ThemeManager.shared
     var decks: [PhoneDeck] = []
     var rows: [PhoneRow] = []
+    /// False on For You, which has no grid of everything.
+    var showsLibrary: Bool = true
     let headerTitle: String
     let headerCount: Int
     /// Shows the small "Updating" spinner beside the count while the page's
@@ -65,6 +67,10 @@ struct PhoneMediaPage: View {
     var searchExtras: [PhoneRow] = []
     let sortMenu: () -> AnyView
     var onFilter: (() -> Void)? = nil
+    /// In place of the header's title and count, such as a picked collection's chip.
+    var headerLead: (() -> AnyView)? = nil
+    /// "Browse by": the menu's choices; the circle leads the header's circles.
+    var browseMenu: (() -> AnyView)? = nil
     var pills: [String] = []
     var selectedPill: Binding<String?> = .constant(nil)
     /// The library grid, addressed by INDEX rather than handed an array of
@@ -134,6 +140,7 @@ struct PhoneMediaPage: View {
                                         .aerioClipsAtVerticalBar()
                                 }
                                 ForEach(rows) { row in row.view().aerioClipsAtVerticalBar() }
+                                if showsLibrary {
                                 libraryHeader(proxy: proxy)
                                     .id("page-library")
                                 if let search, search.isActive.wrappedValue {
@@ -161,6 +168,7 @@ struct PhoneMediaPage: View {
                                 if let footer {
                                     footer()
                                         .padding(.horizontal, 16)
+                                }
                                 }
                             }
                             Color.clear.frame(height: 96)
@@ -268,6 +276,9 @@ struct PhoneMediaPage: View {
 
     private func libraryHeader(proxy: ScrollViewProxy) -> some View {
         HStack(alignment: .center, spacing: 10) {
+            if let headerLead {
+                headerLead()
+            } else {
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(headerTitle)
@@ -289,12 +300,17 @@ struct PhoneMediaPage: View {
                     proxy.scrollTo("page-library", anchor: .top)
                 }
             }
+            }
             Spacer()
             // iPhone Duo vertical bar: the actions ride the system bar
             // instead (verticalBarActions), so the header keeps only the
             // title and count.
             if !verticalBar {
                 HStack(spacing: 8) {
+                    if let browseMenu {
+                        Menu { browseMenu() } label: { circle("square.grid.2x2") }
+                            .accessibilityLabel("Browse by")
+                    }
                     if let search {
                         Button { toggleSearch(search) } label: { circle("magnifyingglass") }
                             .accessibilityLabel(search.isActive.wrappedValue ? "Close search" : "Search")
@@ -334,6 +350,12 @@ struct PhoneMediaPage: View {
     @available(iOS 27.1, *)
     @ToolbarContentBuilder
     private var verticalBarActions: some ToolbarContent {
+        if let browseMenu {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu { browseMenu() } label: { Label("Browse by", systemImage: "square.grid.2x2") }
+                .tint(.primary)
+            }
+        }
         if let search {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { toggleSearch(search) } label: {
@@ -412,11 +434,11 @@ struct PhoneMediaPage: View {
     private var pillRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                DVRSegmentPill(label: "All", isSelected: selectedPill.wrappedValue == nil) {
+                MediaGenrePill(label: "All", isSelected: selectedPill.wrappedValue == nil) {
                     selectedPill.wrappedValue = nil
                 }
                 ForEach(pills, id: \.self) { p in
-                    DVRSegmentPill(label: p, isSelected: selectedPill.wrappedValue == p) {
+                    MediaGenrePill(label: p, isSelected: selectedPill.wrappedValue == p) {
                         selectedPill.wrappedValue = (selectedPill.wrappedValue == p) ? nil : p
                     }
                 }

@@ -187,7 +187,7 @@ struct MoviesView: View {
     private func enrichArt() {
         guard hasLoadedLibrary, let key = vodStore.catalogKey else { return }
         TMDBArtCache.shared.enrichCatalog(playlistKey: key, isMovie: kind == .movie,
-                                          priority: heroPages.map(\.item))
+                                          priority: heroPages.filter { !$0.plexOnly }.map(\.item))
     }
     /// Tell the sweep whether this tab is really in front of the user.
     private func reportScreenPresence() {
@@ -387,6 +387,70 @@ struct MoviesView: View {
     /// Watchlist, newest first; scoped to the active playlist below.
     @Query(sort: \WatchlistEntry.addedAt, order: .reverse)
     private var watchlistEntries: [WatchlistEntry]
+    /// Every watch-progress row, finished ones included: Recommended for You
+    /// seeds from what was WATCHED and never suggests it back.
+    @Query(sort: \WatchProgress.updatedAt, order: .reverse)
+    private var progressHistory: [WatchProgress]
+
+    // Seasonal Collections (Movies only) and Recommended for You.
+    /// The holiday filter across the whole library; nil = off.
+    @State private var activeCollection: SeasonalCollection? = nil
+    /// A studio (Movies) or network (TV Shows) from the request server filtering the library;
+    /// a collection and a studio or network clear each other.
+    @State private var activeBrand: Brand?
+    /// The picked studio's or network's titles: the playlist's copies and cards to request.
+    @State private var brandBuilt: (brand: Brand, items: [VODDisplayItem])?
+    @State private var brandGridCache = SearchGridCache()
+    @State private var showBrowseBy = false
+    /// A collection build in flight, the catalog count it was built at, and a bump that asks for
+    /// one more build once it is done.
+    @State private var collectionBuilding = false
+    @State private var collectionBuiltCount = -1
+    @State private var collectionRebuild = 0
+    /// For You or Library; nil with no media server, where the page has it all.
+    @Environment(\.mediaSubTab) private var mediaSubTab
+    /// The collection's ids in display order; nil while building.
+    @State private var collectionList: VODWindowList? = nil
+    /// TMDB movie ids tagged for the active collection; nil until fetched
+    /// (empty = no key, or TMDB had nothing: title/group matching only).
+    @State private var collectionIDs: Set<String>? = nil
+    /// The collection those ids belong to.
+    @State private var collectionIDsFor: SeasonalCollection? = nil
+    /// The request server's titles for the collection: the playlist's copies it knows only by
+    /// name, then up to 40 to request, as grid cards.
+    @State private var collectionOthers: (collection: SeasonalCollection, items: [VODDisplayItem])?
+    /// TMDB ids of the request server's titles for the collection that the playlist has by id:
+    /// they join the build, so they sit in the library's part of it.
+    @State private var collectionTagged: (collection: SeasonalCollection, ids: Set<String>)?
+    /// The collection with the request server's titles in their sorted places; until it lands
+    /// the library's part shows alone.
+    @State private var collectionMerged: MediaGridList?
+    /// A request card picked in the grid: its request page, or the media server's page.
+    @State private var requestPage: SeerrTitle?
+    @State private var requestServerPage: ServerItem?
+    /// The titles only Plex has (Android's server rows), as tiles for the library grid.
+    @State private var plexCards: [VODDisplayItem] = []
+    /// Bumps when Plex's library list changes.
+    @State private var plexLibraryTick = 0
+    /// The library with the Plex-only tiles in their sorted places; until it lands the
+    /// playlist's part shows alone.
+    @State private var libraryMerged: MediaGridList?
+    /// Plex-only titles matching the query, for the search results.
+    @State private var plexSearchCards: (query: String, items: [VODDisplayItem]) = ("", [])
+    /// Whether For You has a Ready to Watch row and a My Requests row for this tab.
+    @State private var requestRows: (ready: Bool, waiting: Bool) = (false, false)
+    /// Search hits from the request server that neither the playlist nor the media server has,
+    /// as grid cards, for the query they answer.
+    @State private var searchCards: (query: String, items: [VODDisplayItem]) = ("", [])
+    /// A query naming a studio or network: its titles, the playlist's copies and the ones to request.
+    @State private var namedCards: (query: String, items: [VODDisplayItem]) = ("", [])
+    /// The search grid with the cards sorted in, kept until its inputs change.
+    private final class SearchGridCache { var key = ""; var items: [VODDisplayItem] = [] }
+    @State private var searchGridCache = SearchGridCache()
+    @State private var recommendedItems: [VODDisplayItem] = []
+    /// The request server's picks after what was watched: the playlist's copy where it has one,
+    /// else a card to request. Alternated with the library's own in one row.
+    @State private var recommendedOthers: [VODDisplayItem] = []
     @AppStorage("moviesSortOrder") private var movieSortRaw = MoviesSortOrder.titleAZ.rawValue
     @AppStorage("seriesSortOrder") private var seriesSortRaw = MoviesSortOrder.titleAZ.rawValue
     private var sortOrderRaw: String {
@@ -509,6 +573,13 @@ struct MoviesView: View {
 
     private var isSearching: Bool { !searchText.isEmpty }
 
+    /// Where a card plays from, on every poster of every view, so a title reads the same wherever it shows.
+    private func searchBadge(_ item: VODDisplayItem) -> String? {
+        if RequestCards.isCard(item) { return RequestCards.title(of: item).map(RequestCards.note) }
+        if PlexCards.isCard(item) { return SourceBadge.of(onPlex: true, inPlaylist: false) }
+        return MediaServerManager.shared.downloadTag(item) ?? MediaServerManager.shared.libraryBadge(item)
+    }
+
     /// Search hits before the provider filter (drives the provider pills).
     /// Title matches (local + server), plus local rows whose cast or
     /// director text contains the query, plus the TMDB person's films
@@ -627,6 +698,105 @@ struct MoviesView: View {
             // iPhone Duo vertical bar: the bar stays on to carry the actions.
             .aerioPhoneNavigationBarHidden()
             #endif
+            .task(id: activeCollection) {
+                // TMDB's keyword-tagged movies for the collection. Its own
+                // task so the library sweep's republish cannot cancel the walk.
+                // Run again on the way back from a title, where the list on screen has to stay.
+                if collectionIDsFor != activeCollection { collectionIDs = nil }
+                collectionIDsFor = activeCollection
+                guard let c = activeCollection, kind == .movie else { return }
+                guard TMDBPosters.isEnabled, let key = TMDBPosters.apiKey else {
+                    collectionIDs = []
+                    return
+                }
+                let ids = await TMDBService.movieIDs(forKeywords: c.tmdbKeywords, apiKey: key)
+                guard !Task.isCancelled else { return }
+                collectionIDs = ids
+            }
+            .task(id: collectionWarmupKey) { await warmSeasonalCollection() }
+            .task(id: collectionKey) {
+                // The catalog count is not in the key: a build that restarted on every sweep
+                // update never finished on a TV, and the collection spun forever. A build runs
+                // to the end, then runs once more if the catalog grew meanwhile.
+                guard let c = activeCollection, kind == .movie, let ids = collectionIDs else {
+                    collectionList = nil
+                    collectionBuilding = false
+                    return
+                }
+                collectionBuilding = true
+                let count = libraryCount
+                let list = await vodStore.collectionLibrary(
+                    kind: kind, collection: c, tmdbIDs: ids.isEmpty ? ids : ids.union(taggedIDs(for: c)),
+                    hiddenGroups: effectiveHiddenGroups, hiddenTitleKeys: hiddenKeys,
+                    sortRaw: sortOrderRaw)
+                guard !Task.isCancelled else { return }
+                collectionList = list
+                collectionBuiltCount = count
+                collectionBuilding = false
+                if libraryCount != count { collectionRebuild += 1 }
+            }
+            .onChange(of: libraryCount) { _, count in
+                if !collectionBuilding, collectionList != nil, collectionBuiltCount != count { collectionRebuild += 1 }
+            }
+            .task(id: collectionOthersKey) { await loadCollectionOthers() }
+            .onReceive(MediaServerManager.shared.$plexMovies) { _ in if kind == .movie { plexLibraryTick += 1 } }
+            .onReceive(MediaServerManager.shared.$plexShows) { _ in if kind == .series { plexLibraryTick += 1 } }
+            .task(id: plexCardsKey) { await loadPlexCards() }
+            .onReceive(MediaServerManager.shared.$openRequests) { all in
+                let asks = MediaServerManager.shared.mayRequest
+                let mine = all.filter { $0.title.isMovie == (kind == .movie) }
+                let rows = (ready: asks && mine.contains { $0.state == .ready },
+                            waiting: asks && mine.contains { $0.state != .ready })
+                if rows != requestRows { requestRows = rows }
+            }
+            .task(id: libraryMergeKey) {
+                // Like the collection's merge: the windowed list is read off the main thread.
+                let list = derived.library
+                let cards = plexCards
+                guard libraryTakesPlexCards, !cards.isEmpty else {
+                    libraryMerged = nil
+                    return
+                }
+                let sort = sortOrderRaw
+                let merged = await Task.detached(priority: .userInitiated) {
+                    MediaGridList.merged(list, others: cards, sortRaw: sort)
+                }.value
+                guard !Task.isCancelled else { return }
+                libraryMerged = merged
+            }
+            .task(id: "plex|\(searchText)|\(selectedProviderID ?? 0)|\(plexCards.count)") { loadPlexSearchCards() }
+            .task(id: "\(searchText)|\(MediaServerManager.shared.mayRequest)") { await loadSearchCards() }
+            .task(id: "named|\(searchText)|\(hiddenKeys.count)") { await loadNamedCards() }
+            .task(id: collectionMergeKey) {
+                // The merge reads the windowed list, each read a possible database query: off the
+                // main thread. The collection shows without the request server's titles until then.
+                guard let list = collectionList, let c = activeCollection,
+                      let extras = collectionOthers, extras.collection == c, !extras.items.isEmpty else {
+                    collectionMerged = nil
+                    return
+                }
+                let sort = sortOrderRaw
+                let items = extras.items
+                let merged = await Task.detached(priority: .userInitiated) {
+                    MediaGridList.merged(list, others: items, sortRaw: sort)
+                }.value
+                guard !Task.isCancelled else { return }
+                collectionMerged = merged
+            }
+            .task(id: recommendedKey) {
+                guard isSelected, libraryCount > 0 else { return }
+                let watched = watchedIDs
+                let listed = watchlistIDs
+                let hidden = hiddenKeys
+                let prefix = kindString + "|"
+                let hiddenIDs = Set(hidden.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+                let items = await VODRecommendations.recommended(
+                    store: vodStore, kind: kind, watchedIDs: watched,
+                    watchlistIDs: listed, excludeIDs: hiddenIDs.union(inProgressIDs))
+                guard !Task.isCancelled else { return }
+                recommendedItems = items
+            }
+            .task(id: recommendedOthersKey) { await loadRecommendedOthers() }
             .task(id: libraryKey) {
                 // The filter and the sort run in SQL and hand back row ids
                 // plus rail buckets, never rows: about 9 bytes per title, so
@@ -685,6 +855,9 @@ struct MoviesView: View {
             .onChange(of: hasLoadedLibrary) { _, loaded in if loaded { enrichArt() } }
             .onChange(of: TMDBArtCache.shared.version) { _, _ in heroPages = heroPages.map { applyBackdrop($0) } }
             .onChange(of: watchlistKey) { _, _ in refreshWatchlistItems() }
+            .task { await MediaServerManager.shared.refreshPlexWatchlist() }
+            .onReceive(MediaServerManager.shared.$plexWatch) { _ in adoptPlexWatchlist() }
+            .onChange(of: libraryCount) { _, _ in adoptPlexWatchlist() }
             .onChange(of: dispatcharrHeadersKey) { _, _ in refreshDispatcharrHeaders() }
             .onAppear {
                 hiddenGroups = HiddenGroupsStore.load(forKey: hiddenGroupsKey)
@@ -736,6 +909,7 @@ struct MoviesView: View {
             .onChange(of: searchText) { _, query in
                 // Fire server-side search so items not yet locally fetched are found.
                 if query.isEmpty { selectedProviderID = nil }
+                if !query.isEmpty { activeCollection = nil; activeBrand = nil }
                 searchLibrary(query, providerID: selectedProviderID)
                 searchPeople(query)
                 // Library half of the search: a catalog query per keystroke,
@@ -746,9 +920,61 @@ struct MoviesView: View {
             .onChange(of: personMatches.count) { _, _ in refreshSearchHits() }
             .onChange(of: sortOrderRaw) { _, _ in if isSearching { refreshSearchHits() } }
             .task(id: activeServerIDString) { await loadProviderNames() }
+            // Browse and the seasonal pill pick outside this page: a collection filters the
+            // library here, a title opens here.
+            .onReceive(MediaBrowsePick.shared.$collection) { picked in
+                guard let picked, kind == .movie, mediaSubTab != .forYou else { return }
+                DispatchQueue.main.async {
+                    MediaBrowsePick.shared.collection = nil
+                    collectionList = nil
+                    selectedGenre = nil
+                    activeBrand = nil
+                    activeCollection = picked
+                    // The holiday in season is cleared from its lit chip in the views row instead.
+                    if picked != inSeasonCollection { focusPickChip() }
+                }
+            }
+            .onReceive(MediaBrowsePick.shared.$brand) { picked in
+                guard let picked, picked.isStudio == (kind == .movie), mediaSubTab != .forYou else { return }
+                DispatchQueue.main.async {
+                    MediaBrowsePick.shared.brand = nil
+                    pickBrand(picked)
+                    focusPickChip()
+                }
+            }
+            .task(id: brandTaskKey) {
+                guard let b = activeBrand else { brandBuilt = nil; return }
+                if brandBuilt?.brand != b { brandBuilt = nil }
+                let items = await titlesOf(b)
+                guard !Task.isCancelled else { return }
+                brandBuilt = (b, items)
+            }
+            .onReceive(MediaBrowsePick.shared.$clearCollection) { clear in
+                guard clear, kind == .movie, mediaSubTab != .forYou else { return }
+                DispatchQueue.main.async {
+                    MediaBrowsePick.shared.clearCollection = false
+                    collectionList = nil
+                    activeCollection = nil
+                }
+            }
+            .onReceive(MediaBrowsePick.shared.$openItem) { item in
+                guard let item, mediaSubTab != .forYou, item.type == kind else { return }
+                DispatchQueue.main.async {
+                    MediaBrowsePick.shared.openItem = nil
+                    navPath.append(item)
+                }
+            }
+            .sheet(item: $requestPage) { title in
+                NavigationStack { SeerrTitleView(title: title, playlist: playlistLookup.closing { requestPage = nil }) }
+            }
+            .sheet(item: $requestServerPage) { item in
+                NavigationStack { PlexDetailView(item: item, playlist: playlistLookup.closing { requestServerPage = nil }) }
+            }
             .onChange(of: navPath) { _, path in
                 isDetailPushed = !path.isEmpty
             }
+            .modifier(ReportsLibraryCollection(active: activeCollection,
+                                               enabled: kind == .movie && mediaSubTab == .library))
             .onChange(of: popRequested) { _, pop in
                 if pop && !navPath.isEmpty {
                     navPath.removeLast()
@@ -797,6 +1023,14 @@ struct MoviesView: View {
                 )
                 .onDisappear { isPlaying = false }
             }
+            .fullScreenCover(item: $plexPlaying) { PlexPlayerView(target: $0) }
+            .sheet(item: $plexDetail) { item in
+                NavigationStack { PlexDetailView(item: item, playlist: playlistLookup.closing { plexDetail = nil }) }
+            }
+            .onReceive(MediaServerManager.shared.$continueEntries) { entries in
+                guard entries != plexContinue else { return }
+                plexContinue = entries
+            }
             // Leaving this tab, or entering the fullscreen player, cancels
             // and closes search (Logan 2026-09-16).
             .onDismissSearch {
@@ -806,6 +1040,8 @@ struct MoviesView: View {
                 guard showSearchField || !searchText.isEmpty else { return }
                 showSearchField = false
                 searchText = ""
+                activeCollection = nil
+                activeBrand = nil
                 selectedProviderID = nil
                 personMatchName = nil
                 personMatches = []
@@ -1194,32 +1430,79 @@ struct MoviesView: View {
     /// True when the hero carries at least one WatchProgress row. With the
     /// library fallback page gone this is true whenever a hero exists.
     private var heroIsContinueWatching: Bool {
-        heroPages.contains { $0.progress != nil }
+        heroPages.contains { $0.hasProgress }
     }
 
     private var heroPagesKey: String {
         let progress = movieProgress.prefix(12).map { "\($0.vodID)|\($0.positionMs)" }.joined(separator: ",")
-        return "\(progress)#\(libraryCount)#\(recentlyAdded.first?.id ?? "")#\(effectiveHiddenGroups.count)#\(hiddenKeys.count)#\(showingHiddenOnly)#\(isLoadingLibrary)"
+        let plex = plexContinue.map { "\($0.id)|\($0.item.viewOffsetMs)" }.joined(separator: ",")
+        return "\(progress)#\(plex)#\(libraryCount)#\(recentlyAdded.first?.id ?? "")#\(effectiveHiddenGroups.count)#\(hiddenKeys.count)#\(showingHiddenOnly)#\(isLoadingLibrary)"
     }
 
     @State private var heroPagesTask: Task<Void, Never>?
+
+    /// The Plex server's partly watched titles (On Deck), for this tab's Continue Watching.
+    @State private var plexContinue: [PlexContinueEntry] = []
+    /// A Plex title started from Continue Watching.
+    @State private var plexPlaying: PlexPlayTarget?
+    /// A Plex title's page opened from Continue Watching.
+    @State private var plexDetail: ServerItem?
 
     private func refreshHeroPages() {
         heroPagesTask?.cancel()
         let progress = Array(movieProgress.prefix(12))
         let wanted = Array(Set(progress.compactMap(heroKey)))
         let k = kind
+        let plexHere = plexContinue.filter { k == .series ? $0.isShow : !$0.isShow }
+        let lookup = playlistLookup
         heroPagesTask = Task { @MainActor in
             // One indexed read for the dozen resume rows, instead of a linear
             // walk of the whole library on every body pass.
             let byID = wanted.isEmpty ? [:] : await vodStore.items(kind: k, ids: wanted)
             guard !Task.isCancelled else { return }
-            applyHeroPages(progress: progress, byID: byID)
+            // Each Plex title's playlist copy, so a title both have shows once, as the playlist's.
+            var copies: [String: VODDisplayItem] = [:]
+            for entry in plexHere {
+                if let copy = await lookup.copy(of: plexTitle(of: entry)) { copies[entry.id] = copy }
+                guard !Task.isCancelled else { return }
+            }
+            applyHeroPages(progress: progress, byID: byID,
+                           plex: plexHere.map { (entry: $0, copy: copies[$0.id]) })
         }
     }
 
-    private func applyHeroPages(progress: [WatchProgress], byID: [String: VODDisplayItem]) {
-        let resumes: [MoviesHeroPage] = progress.compactMap { p in
+    /// The server's own title for an entry: the movie, or the show an episode belongs to.
+    private func plexTitle(of entry: PlexContinueEntry) -> ServerItem {
+        guard entry.isShow else { return entry.item }
+        let key = entry.item.showKey ?? entry.item.ratingKey
+        return MediaServerManager.shared.plexShows.first { $0.ratingKey == key }
+            ?? ServerItem(ratingKey: key, type: .show, title: entry.title, year: nil, thumb: entry.thumb,
+                          summary: nil, partKey: nil, season: nil, episode: nil)
+    }
+
+    /// A stand-in for a title only Plex has, so it can sit with the playlist's pages.
+    private func plexStandIn(_ entry: PlexContinueEntry) -> VODDisplayItem {
+        let title = plexTitle(of: entry)
+        let poster = MediaServerManager.shared.plexPoster(entry.thumb, width: 600)
+        let year = title.year.map(String.init) ?? ""
+        let id = "plex:" + entry.id
+        if entry.isShow {
+            return VODDisplayItem(series: VODSeries(
+                id: id, name: title.title, posterURL: poster, backdropURL: nil,
+                rating: "", plot: title.summary ?? "", genre: "", releaseDate: year,
+                cast: "", director: "", categoryID: "", categoryName: "",
+                serverID: MoviesHeroPage.plexStandIn, seasons: [], episodeCount: 0))
+        }
+        return VODDisplayItem(movie: VODMovie(
+            id: id, name: title.title, posterURL: poster, backdropURL: nil,
+            rating: "", plot: title.summary ?? "", genre: "", releaseDate: year, duration: "",
+            cast: "", director: "", imdbID: "", categoryID: "", categoryName: "",
+            streamURL: nil, containerExtension: "", serverID: MoviesHeroPage.plexStandIn))
+    }
+
+    private func applyHeroPages(progress: [WatchProgress], byID: [String: VODDisplayItem],
+                                plex: [(entry: PlexContinueEntry, copy: VODDisplayItem?)] = []) {
+        let local: [MoviesHeroPage] = progress.compactMap { p in
             guard let key = heroKey(p) else { return nil }
             // Series rows have no synthetic fallback: the episode row does
             // not carry the show's name or art.
@@ -1228,6 +1511,25 @@ struct MoviesView: View {
             guard let item, !hiddenTitles.isHidden(item) else { return nil }
             return MoviesHeroPage(item: item, progress: p)
         }
+        // Plex's partly watched titles join (Android ServerContinue.choose): a title this app
+        // already lists keeps this app's progress, one also in the playlist shows as the
+        // playlist's title, and one only Plex has is a stand-in that plays through Plex. A show
+        // is one page, its newest episode.
+        var listed = Set(local.map(\.item.id))
+        var fromPlex: [MoviesHeroPage] = []
+        for (entry, copy) in plex {
+            if let copy {
+                guard !listed.contains(copy.id), !hiddenTitles.isHidden(copy) else { continue }
+                listed.insert(copy.id)
+                fromPlex.append(MoviesHeroPage(item: copy, progress: nil, plex: entry))
+            } else {
+                let item = plexStandIn(entry)
+                guard listed.insert(item.id).inserted else { continue }
+                fromPlex.append(MoviesHeroPage(item: item, progress: nil, plex: entry,
+                                               artHeaders: MediaServerManager.shared.plexImageHeaders))
+            }
+        }
+        let resumes = Array((local + fromPlex).prefix(12))
         if !resumes.isEmpty {
             heroPages = resumes.map { applyBackdrop($0) }
             fetchHeroBackdrops(for: resumes)
@@ -1246,6 +1548,8 @@ struct MoviesView: View {
     }
 
     private func applyBackdrop(_ page: MoviesHeroPage) -> MoviesHeroPage {
+        // A stand-in's art is Plex's, fetched with Plex's headers: no TMDB art goes with them.
+        guard !page.plexOnly else { return page }
         var p = page
         p.backdropOverride = TMDBArtCache.shared.backdropURL(for: page.item) ?? heroBackdrops[page.item.id]
         return p
@@ -1256,7 +1560,8 @@ struct MoviesView: View {
     /// re-applies to the pages once fetched.
     private func fetchHeroBackdrops(for pages: [MoviesHeroPage]) {
         guard TMDBPosters.isEnabled, let apiKey = TMDBPosters.apiKey else { return }
-        let missing = pages.filter { heroBackdrops[$0.item.id] == nil && TMDBArtCache.shared.backdropURL(for: $0.item) == nil }
+        let missing = pages.filter { !$0.plexOnly && heroBackdrops[$0.item.id] == nil
+            && TMDBArtCache.shared.backdropURL(for: $0.item) == nil }
         guard !missing.isEmpty else { return }
         Task { @MainActor in
             for page in missing {
@@ -1281,8 +1586,597 @@ struct MoviesView: View {
         return pills
     }
 
+    /// Re-runs the warm-up when what a build depends on moves, or a collection is picked or cleared.
+    private var collectionWarmupKey: String {
+        "\(activeCollection == nil)|\(libraryCount > 0)|\(sortOrderRaw)|\(hiddenKeys.count)|\(effectiveHiddenGroups.count)"
+    }
+
+    /// Builds the holiday in season in the background so its chip or tile opens at once (a cold
+    /// build took about 6 s on a TV with 133,000 movies; the store keeps the result until the
+    /// catalog changes). Any screen may be showing, but never alongside playback: it waits while
+    /// something plays and stops within half a second when playback starts, then tries again.
+    private func warmSeasonalCollection() async {
+        guard kind == .movie, activeCollection == nil, libraryCount > 0 else { return }
+        let month = Calendar.current.component(.month, from: Date())
+        guard let season = SeasonalCollection.ordered(month: month).first(where: { $0.months.contains(month) }) else { return }
+        try? await Task.sleep(for: CollectionWarmup.startDelay)
+        let store = vodStore
+        let hidden = effectiveHiddenGroups
+        let keys = hiddenKeys
+        let sort = sortOrderRaw
+        while !Task.isCancelled {
+            while !CollectionWarmup.mayBuild(playing: MediaServerManager.playbackActive) {
+                try? await Task.sleep(for: CollectionWarmup.waitInterval)
+                if Task.isCancelled { return }
+            }
+            let ids: Set<String>
+            if TMDBPosters.isEnabled, let key = TMDBPosters.apiKey {
+                ids = await TMDBService.movieIDs(forKeywords: season.tmdbKeywords, apiKey: key)
+            } else {
+                ids = []
+            }
+            let finished = await withTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    _ = await store.collectionLibrary(kind: .movie, collection: season, tmdbIDs: ids,
+                                                      hiddenGroups: hidden, hiddenTitleKeys: keys, sortRaw: sort)
+                    return !Task.isCancelled
+                }
+                group.addTask {
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: CollectionWarmup.pollInterval)
+                        if await MainActor.run(body: { MediaServerManager.playbackActive }) { return false }
+                    }
+                    return false
+                }
+                let first = await group.next() ?? false
+                group.cancelAll()
+                return first
+            }
+            if finished {
+                debugLog("[VOD-CAT] warmed \(season.rawValue)")
+                return
+            }
+            debugLog("[VOD-CAT] warm-up of \(season.rawValue) paused: playback started")
+        }
+    }
+
+    private var plexCardsKey: String {
+        "\(plexLibraryTick)|\(vodStore.catalogRevision)|\(vodStore.catalogKey ?? "")|\(mediaSubTab != nil)|\(MediaServerManager.shared.plexConnected)"
+    }
+
+    /// The Plex-only tiles join the library's own order only unfiltered: they carry no genre and
+    /// are never hidden.
+    private var libraryTakesPlexCards: Bool {
+        selectedGenre == nil && !showingHiddenOnly
+    }
+
+    private var libraryMergeKey: String {
+        "\(ObjectIdentifier(derived.library))|\(plexCards.count)|\(plexCards.first?.id ?? "")|\(sortOrderRaw)|\(libraryTakesPlexCards)"
+    }
+
+    /// The titles Plex has and the playlist does not (Android `serverOnly`), one tile each. Only
+    /// beside a playlist with views up: with no playlist, the Plex library is the page itself.
+    private func loadPlexCards() async {
+        let m = MediaServerManager.shared
+        guard m.plexConnected, mediaSubTab != nil else {
+            if !plexCards.isEmpty { plexCards = [] }
+            return
+        }
+        let movies = kind == .movie
+        let only = await playlistLookup.serverOnly(m.plexTitles(movies: movies), movies: movies)
+        guard !Task.isCancelled else { return }
+        let cards = PlexCards.cards(only)
+        if cards.map(\.id) != plexCards.map(\.id) { plexCards = cards }
+    }
+
+    /// The Plex-only tiles whose title holds every word of the query; none for a provider pick,
+    /// which only the playlist answers.
+    private func loadPlexSearchCards() {
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty, selectedProviderID == nil, !plexCards.isEmpty else {
+            if !plexSearchCards.items.isEmpty { plexSearchCards = ("", []) }
+            return
+        }
+        let words = LibraryTitle.clean(q).split(separator: " ").map(String.init)
+        let hits = plexCards.filter { card in
+            let name = LibraryTitle.clean(card.name)
+            return words.allSatisfy { name.contains($0) }
+        }
+        plexSearchCards = (searchText, hits)
+    }
+
+    /// The request server's titles for `c` that the playlist has by id.
+    private func taggedIDs(for c: SeasonalCollection) -> Set<String> {
+        collectionTagged?.collection == c ? collectionTagged?.ids ?? [] : []
+    }
+
+    private var collectionOthersKey: String {
+        "\(activeCollection?.rawValue ?? "")|\(MediaServerManager.shared.mayRequest)|\(hiddenKeys.count)"
+    }
+
+    private var collectionMergeKey: String {
+        let list = collectionList.map { String(describing: ObjectIdentifier($0)) } ?? "-"
+        let extras = collectionOthers.map { "\($0.collection.rawValue)#\($0.items.count)" } ?? "-"
+        return "\(list)|\(extras)|\(sortOrderRaw)"
+    }
+
+    /// The holiday's titles the request server has, mixed into the collection's order rather than
+    /// after it: copies the playlist has by id join the build, copies it has only by name are
+    /// added, and up to 40 of the rest (ranked across the holiday's keywords) can be requested.
+    private func loadCollectionOthers() async {
+        let m = MediaServerManager.shared
+        guard let c = activeCollection, kind == .movie, m.mayRequest else {
+            collectionOthers = nil
+            collectionTagged = nil
+            return
+        }
+        if collectionOthers?.collection != c { collectionOthers = nil }
+        let lists = await m.tagged(keywords: c.tmdbKeywords)
+        guard !Task.isCancelled else { return }
+        let all = lists.flatMap { $0 }
+        let byID = await vodStore.itemsByTMDBID(kind: .movie, tmdbIDs: all.map { String($0.tmdbId) })
+        let copies = await playlistLookup.copies(of: all, movies: true)
+        guard !Task.isCancelled else { return }
+        let others = Suggestions.rank(lists, owned: Set(copies.keys), max: 40)
+        var seen = Set<String>()
+        let byName = copies.filter { byID[String($0.key)] == nil }.map(\.value)
+            .filter { seen.insert($0.id).inserted && !hiddenTitles.isHidden($0) }
+        collectionTagged = (c, Set(copies.keys.filter { byID[String($0)] != nil }.map(String.init)))
+        collectionOthers = (c, byName + RequestCards.cards(others))
+    }
+
+    private var collectionKey: String {
+        "\(activeCollection?.rawValue ?? "")|\(collectionIDs.map { String($0.count) } ?? "-")"
+            + "|\(activeCollection.map { taggedIDs(for: $0).count } ?? 0)"
+            + "|\(sortOrderRaw)|\(hiddenKeys.count)|\(effectiveHiddenGroups.count)|\(collectionRebuild)"
+    }
+
+    /// Ids (this tab's kind) the user has watched, newest first. A series is
+    /// its show id, not an episode's.
+    private var watchedIDs: [String] {
+        let sid = activeServerIDString
+        var seen = Set<String>()
+        var out: [String] = []
+        for p in progressHistory where p.vodType == progressType {
+            if let sid, let ps = p.serverID, ps != sid { continue }
+            let id = kind == .series ? p.seriesID : p.vodID
+            guard let id, !id.isEmpty, seen.insert(id).inserted else { continue }
+            out.append(id)
+        }
+        return out
+    }
+
+    /// Started but unfinished titles: not suggested either (they are in
+    /// Continue Watching).
+    private var inProgressIDs: Set<String> {
+        Set(movieProgress.compactMap { kind == .series ? $0.seriesID : $0.vodID })
+    }
+
+    private var watchlistIDs: [String] {
+        let sid = activeServerIDString
+        return watchlistEntries.filter { e in
+            guard e.vodType == kindString else { return false }
+            guard let sid else { return true }
+            return e.serverID == nil || e.serverID == sid
+        }.map(\.vodID)
+    }
+
+    /// One Recommended for You row: the library's picks and the request server's in turn, so
+    /// both show from the start of the row.
+    private var recommendedRow: [VODDisplayItem] {
+        var seen = Set<String>()
+        return Suggestions.alternate(recommendedItems, recommendedOthers).filter { seen.insert($0.id).inserted }
+    }
+
+    private var recommendedOthersKey: String {
+        "\(isSelected)|\(mediaSubTab != nil)|\(MediaServerManager.shared.mayRequest)|\(libraryCount > 0)"
+            + "|\(watchedIDs.prefix(8).joined(separator: ","))|\(watchlistIDs.prefix(8).joined(separator: ","))"
+            + "|\(hiddenKeys.count)|\(MediaServerManager.shared.profileSwitches)"
+    }
+
+    /// Up to 20 of the request server's recommendations after the last eight titles watched (or,
+    /// with none, the watchlist), ranked across them. Only with the views (a media or request
+    /// server) and while the tab is on screen.
+    private func loadRecommendedOthers() async {
+        let m = MediaServerManager.shared
+        guard isSelected, mediaSubTab != nil, m.mayRequest, libraryCount > 0 else {
+            if !recommendedOthers.isEmpty { recommendedOthers = [] }
+            return
+        }
+        let movies = kind == .movie
+        let seedIDs = Array((watchedIDs.isEmpty ? watchlistIDs : watchedIDs).prefix(8))
+        let rows = seedIDs.isEmpty ? [:] : await vodStore.items(kind: kind, ids: seedIDs)
+        let seeds = seedIDs.compactMap { rows[$0] }.compactMap { Int(($0.movie?.tmdbID ?? $0.series?.tmdbID) ?? "") }
+        var ranked: [SeerrTitle]
+        if seeds.isEmpty {
+            // No playlist title to start from: what the media server's watched titles lead to.
+            ranked = await m.suggestions(movies: movies)
+        } else {
+            ranked = Suggestions.rank(await m.recommendations(seeds: seeds, movies: movies), owned: [], max: 20)
+        }
+        guard !Task.isCancelled else { return }
+        ranked = Array(ranked.prefix(20))
+        let copies = await playlistLookup.copies(of: ranked, movies: movies)
+        guard !Task.isCancelled else { return }
+        let skip = Set(watchedIDs + watchlistIDs)
+        var seen = Set<String>()
+        recommendedOthers = ranked.compactMap { title -> VODDisplayItem? in
+            // A pick the playlist has shows as that copy; the rest can be requested.
+            guard let copy = copies[title.tmdbId] else { return RequestCards.card(title) }
+            return skip.contains(copy.id) || hiddenTitles.isHidden(copy) ? nil : copy
+        }.filter { seen.insert($0.id).inserted }
+    }
+
+    /// Re-runs Recommended only when its inputs change (not on every sweep
+    /// publish: each run can be a dozen TMDB requests).
+    private var recommendedKey: String {
+        "\(kind == .series ? "s" : "m")|\(activeServerIDString ?? "")|\(libraryCount > 0)"
+            + "|\(TMDBPosters.isEnabled)|\(watchedIDs.prefix(8).joined(separator: ","))"
+            + "|\(watchlistIDs.joined(separator: ","))|\(inProgressIDs.count)|\(hiddenKeys.count)"
+    }
+
+    /// The Collections row: one pill per holiday, in-season ones first.
+    private var collectionsRow: some View {
+        VStack(alignment: .leading, spacing: shelfTitleSpacing) {
+            Text("Collections")
+                .scaledFont(.headlineSmall)
+                .foregroundColor(.textPrimary)
+                .padding(.horizontal, 16)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: pillSpacing) {
+                    ForEach(SeasonalCollection.ordered()) { c in
+                        genrePill("\(c.emoji) \(c.label)", isSelected: activeCollection == c) {
+                            toggleCollection(c)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                #if os(tvOS)
+                .padding(.vertical, 12)
+                #endif
+            }
+            #if os(tvOS)
+            .focusSection()
+            #endif
+        }
+    }
+
+    private func toggleCollection(_ c: SeasonalCollection) {
+        collectionList = nil
+        selectedGenre = nil
+        activeBrand = nil
+        activeCollection = (activeCollection == c) ? nil : c
+    }
+
+    #if os(tvOS)
+    /// The pick's chip at the head of the library, where the remote goes after a pick.
+    @FocusState private var pickChipFocused: Bool
+    #endif
+
+    /// TV: any pick puts the remote on its chip at the head of the library, trying for about a
+    /// second while the library and the chip come up.
+    private func focusPickChip() {
+        #if os(tvOS)
+        Task { @MainActor in
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if pickChipFocused { return }
+                pickChipFocused = true
+            }
+        }
+        #endif
+    }
+
+    /// A studio or network narrows the library; it clears a picked collection.
+    private func pickBrand(_ b: Brand) {
+        collectionList = nil
+        activeCollection = nil
+        selectedGenre = nil
+        activeBrand = b
+    }
+
+    /// Clears the picked collection, studio or network.
+    private func clearPick() {
+        collectionList = nil
+        activeCollection = nil
+        activeBrand = nil
+    }
+
+    private var brandTaskKey: String {
+        activeBrand.map { "\($0.isStudio)|\($0.id)|\($0.label)|\(hiddenKeys.count)" } ?? "-"
+    }
+
+    /// A studio or network is filtering the grid (not searching).
+    private var brandActive: Bool { activeBrand != nil && !isSearching }
+
+    /// The picked studio's or network's titles in the chosen order, one list whether a title is
+    /// here or has to be requested; nil while they are being read.
+    private var brandItems: [VODDisplayItem]? {
+        guard let b = activeBrand, let built = brandBuilt, built.brand == b else { return nil }
+        let key = "\(b.id)|\(built.items.count)|\(built.items.first?.id ?? "")|\(sortOrderRaw)"
+        if brandGridCache.key == key { return brandGridCache.items }
+        let items = RequestCards.sorted(built.items, sortRaw: sortOrderRaw)
+        brandGridCache.key = key
+        brandGridCache.items = items
+        return items
+    }
+
+    /// The picked collection's or studio's name, for its chip and the empty line.
+    private var pickLabel: String? {
+        if collectionActive, let c = activeCollection { return c.label }
+        if brandActive, let b = activeBrand { return b.label }
+        return nil
+    }
+
+    /// Whether the picked collection's or studio's titles are still being read.
+    private var pickLoading: Bool {
+        if collectionActive { return collectionList == nil }
+        if brandActive { return brandItems == nil }
+        return false
+    }
+
+    /// "Christmas  48  ×": the picked collection, studio or network, cleared with one press. Just
+    /// the name until the titles are counted. None for the holiday in season: its lit chip in the
+    /// views row clears it, and the header already shows its name and count.
+    @ViewBuilder private var collectionChip: some View {
+        if headerShowsPickChip {
+            pickChipLead.padding(.horizontal, 16)
+        }
+    }
+
+    /// Android's header lead: a picked collection, studio or network shows as its chip in place
+    /// of the library's title and count.
+    private var headerShowsPickChip: Bool {
+        showsCollectionChip && pickLabel != nil && !(collectionActive && activeCollection == inSeasonCollection)
+    }
+
+    @ViewBuilder private var pickChipLead: some View {
+        if let label = pickLabel {
+            let count: Int? = pickLoading ? nil : gridList.count
+            BrowsePickChip(label: label, count: count) { clearPick() }
+                #if os(tvOS)
+                .focused($pickChipFocused)
+                #endif
+        }
+    }
+
+    /// Under the pills while a collection, studio or network is active: reading, or empty.
+    @ViewBuilder private var collectionStatusView: some View {
+        // Android: a spinner while the titles are read, then the empty line, centered where the
+        // grid would be.
+        if let label = pickLabel, pickLoading || gridList.isEmpty {
+            Group {
+                if pickLoading {
+                    ProgressView().tint(.accentPrimary)
+                } else {
+                    Text("No \(label) titles found")
+                        .scaledFont(.labelMedium.subtext())
+                        .foregroundColor(Color.contrastText(.textSecondary))
+                }
+            }
+        }
+    }
+
+    private var showsRecommended: Bool {
+        !recommendedRow.isEmpty && !isSearching && !collectionActive && !brandActive && mediaSubTab != .library
+    }
+    /// The Collections row only where there are no views (no media or request server); with them,
+    /// collections live in Browse and a pick shows as a chip in the library.
+    private var showsCollections: Bool { kind == .movie && !isSearching && mediaSubTab == nil }
+    /// The picked collection's chip and its status, in the library.
+    private var showsCollectionChip: Bool { (collectionActive || brandActive) && mediaSubTab != nil }
+    /// The holiday the views row offers as its shortcut (PlexTabHost.seasonal), which lights while
+    /// it filters Library; only on the Library view, where that chip can clear it.
+    private var inSeasonCollection: SeasonalCollection? {
+        guard kind == .movie, mediaSubTab == .library else { return nil }
+        let month = Calendar.current.component(.month, from: Date())
+        return SeasonalCollection.ordered(month: month).first { $0.months.contains(month) }
+    }
+    /// Browse by, beside Sort and Manage Groups: holiday collections (Movies) and the request
+    /// server's studios or networks.
+    private var canBrowseBy: Bool {
+        // Android: only beside the views, which is where collections moved out of the page.
+        mediaSubTab != nil && (kind == .movie || MediaServerManager.shared.mayRequest)
+    }
+
+    /// The picks, grouped in a menu; a plain list in the tvOS dialog, which shows buttons only.
+    @ViewBuilder private func browseByChoices(grouped: Bool) -> some View {
+        // TV Shows lists its networks first.
+        if grouped {
+            if kind == .movie { Section(BrowseCopy.collections) { collectionChoices } }
+            if MediaServerManager.shared.mayRequest { Section(BrowseCopy.brandsTitle(movies: kind == .movie)) { brandChoices } }
+        } else {
+            if kind == .movie { collectionChoices }
+            if MediaServerManager.shared.mayRequest { brandChoices }
+        }
+        if activeCollection != nil || activeBrand != nil {
+            Button(BrowseCopy.clear, role: .destructive) { clearPick() }
+        }
+    }
+
+    @ViewBuilder private var collectionChoices: some View {
+        ForEach(SeasonalCollection.ordered()) { c in
+            Button(activeCollection == c ? "\(c.emoji) \(c.label)  \u{2713}" : "\(c.emoji) \(c.label)") {
+                collectionList = nil
+                selectedGenre = nil
+                activeBrand = nil
+                activeCollection = c
+                focusPickChip()
+            }
+        }
+    }
+
+    @ViewBuilder private var brandChoices: some View {
+        ForEach(Brand.of(movies: kind == .movie)) { b in
+            Button(activeBrand == b ? "\(b.label)  \u{2713}" : b.label) {
+                pickBrand(b)
+                focusPickChip()
+            }
+        }
+    }
+
+    /// A search or a chosen collection needs the grid, whichever view is up.
+    private var showsLibrary: Bool { mediaSubTab != .forYou || collectionActive || brandActive || isSearching }
+    private var showsDecks: Bool { mediaSubTab != .library }
+    /// TV For You puts the Watchlist under the media and request server rows.
+    private var watchlistAfterServerRows: Bool {
+        #if os(tvOS)
+        return showsServerRows
+        #else
+        return false
+        #endif
+    }
+    private var showsServerRows: Bool { mediaSubTab == .forYou && !collectionActive && !brandActive && !isSearching }
+    private var mediaKind: PlexKind { kind == .series ? .shows : .movies }
+    private var playlistLookup: PlaylistLookup { PlaylistLookup(store: vodStore, open: { navPath.append($0) }) }
+
     /// The library grid: visible movies, genre-filtered, sorted (cached).
-    private var libraryMovies: VODWindowList { derived.library }
+    private var libraryMovies: VODWindowList {
+        collectionActive ? (collectionList ?? .empty) : derived.library
+    }
+
+    /// What the grid shows: search results, a collection with the request server's titles in
+    /// their places, or the library.
+    private var gridList: MediaGridList {
+        if isSearching { return MediaGridList(searchItems) }
+        if collectionActive {
+            let list = collectionList ?? .empty
+            if let merged = collectionMerged, merged.base === list { return merged }
+            return MediaGridList(list)
+        }
+        if brandActive { return MediaGridList(brandItems ?? []) }
+        if libraryTakesPlexCards, !plexCards.isEmpty, let merged = libraryMerged, merged.base === derived.library {
+            return merged
+        }
+        return MediaGridList(derived.library)
+    }
+
+    /// The search results with what the request server offers, one list in the chosen order,
+    /// whether a title is already here or has to be requested. A provider pick or the Hidden
+    /// category leaves the request server's titles out: they belong to neither.
+    private var searchItems: [VODDisplayItem] {
+        let base = filteredMovies
+        guard selectedProviderID == nil, !showingHiddenOnly else { return base }
+        let q = searchText
+        let cards = searchCards.query == q ? searchCards.items : []
+        let named = namedCards.query == q ? namedCards.items : []
+        let plex = plexSearchCards.query == q ? plexSearchCards.items : []
+        guard !cards.isEmpty || !named.isEmpty || !plex.isEmpty else { return base }
+        let key = "\(q)|\(base.count)|\(base.first?.id ?? "")|\(base.last?.id ?? "")|\(cards.count)|\(named.count)|\(plex.count)|\(sortOrderRaw)"
+        if searchGridCache.key == key { return searchGridCache.items }
+        var seen = Set<String>()
+        let all = base + plex + RequestCards.extras(owned: base + plex, found: cards) + named
+        let items = RequestCards.sorted(all.filter { seen.insert($0.id).inserted }, sortRaw: sortOrderRaw)
+        searchGridCache.key = key
+        searchGridCache.items = items
+        return items
+    }
+
+    /// The request server's hits for the query, after a pause in typing.
+    private func loadSearchCards() async {
+        let m = MediaServerManager.shared
+        let query = searchText
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard m.mayRequest, q.count >= 2 else {
+            if !searchCards.items.isEmpty { searchCards = ("", []) }
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+        guard !Task.isCancelled else { return }
+        let movies = kind == .movie
+        let found = await m.search(q).filter { $0.isMovie == movies }
+        guard !Task.isCancelled else { return }
+        let mine = await playlistLookup.copies(of: found, movies: movies)
+        guard !Task.isCancelled else { return }
+        let wanted = found.filter { mine[$0.tmdbId] == nil && m.plexItem(tmdbId: $0.tmdbId, isMovie: movies) == nil }
+        searchCards = (query, RequestCards.cards(wanted))
+    }
+
+    /// A search naming a studio or network brings in its titles too: a built-in one, or for
+    /// Movies any studio the request server knows by that name.
+    private func loadNamedCards() async {
+        let query = searchText
+        guard MediaServerManager.shared.mayRequest,
+              query.trimmingCharacters(in: .whitespaces).count >= 3 else { return }
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !Task.isCancelled,
+              let brand = await MediaServerManager.shared.brandNamed(query, movies: kind == .movie) else { return }
+        let items = await titlesOf(brand)
+        guard !Task.isCancelled else { return }
+        namedCards = (query, items)
+    }
+
+    /// A studio's or network's titles: the playlist's copies, then cards for the ones to request.
+    private func titlesOf(_ brand: Brand) async -> [VODDisplayItem] {
+        let titles = await MediaServerManager.shared.titles(of: brand)
+        let copies = await playlistLookup.copies(of: titles, movies: brand.isStudio)
+        var seen = Set<String>()
+        let mine = titles.compactMap { copies[$0.tmdbId] }
+            .filter { seen.insert($0.id).inserted && !hiddenTitles.isHidden($0) }
+        return mine + RequestCards.cards(titles.filter { copies[$0.tmdbId] == nil })
+    }
+
+    /// The header's count: what the grid holds, but for a search only the titles found here, not
+    /// the request server's cards beside them.
+    private func headerCount(_ grid: MediaGridList) -> Int {
+        guard isSearching else { return grid.count }
+        return grid.reduce(0) { $0 + (RequestCards.isCard($1) ? 0 : 1) }
+    }
+
+    /// A request card opens its request page, or the media server's page when it is there.
+    private func openCard(_ item: VODDisplayItem) {
+        guard let title = RequestCards.title(of: item) else { return }
+        if let hit = MediaServerManager.shared.plexItem(tmdbId: title.tmdbId, isMovie: title.isMovie) {
+            requestServerPage = hit
+        } else {
+            requestPage = title
+        }
+    }
+
+    /// A grid poster: a playlist title opens its page, a request card its request page, a Plex
+    /// tile the Plex page.
+    @ViewBuilder private func gridPoster(_ item: VODDisplayItem, width: CGFloat? = nil) -> some View {
+        if PlexCards.isCard(item) {
+            Button { requestServerPage = PlexCards.item(of: item) } label: {
+                // Plex's art, with Plex's headers: never the playlist server's.
+                VODPosterCard(item: item, headers: MediaServerManager.shared.plexImageHeaders, badge: searchBadge(item))
+                    .frame(width: width)
+            }
+        } else if RequestCards.isCard(item) {
+            Button { openCard(item) } label: {
+                VODPosterCard(item: item, headers: dispatcharrHeaders, badge: searchBadge(item))
+                    .frame(width: width)
+            }
+        } else {
+            NavigationLink(value: item) {
+                VODPosterCard(item: item, headers: dispatcharrHeaders, badge: searchBadge(item))
+                    .frame(width: width)
+            }
+        }
+    }
+
+    /// The long-press menu of a grid poster.
+    @ViewBuilder private func gridMenu(_ item: VODDisplayItem) -> some View {
+        if PlexCards.isCard(item) {
+            Button { requestServerPage = PlexCards.item(of: item) } label: { Label("Details", systemImage: "info.circle") }
+        } else if RequestCards.isCard(item) {
+            Button { openCard(item) } label: { Label("Details", systemImage: "info.circle") }
+        } else {
+            watchlistMenuButton(item)
+        }
+    }
+
+    /// A holiday collection is filtering the grid (Movies tab, not searching).
+    private var collectionActive: Bool {
+        kind == .movie && activeCollection != nil && !isSearching
+    }
+
+    /// "All Movies", or the active collection's name.
+    private var libraryTitle: String {
+        if collectionActive, let c = activeCollection { return "\(c.emoji) \(c.label)" }
+        if brandActive, let b = activeBrand { return b.label }
+        return "All \(kindTitle)"
+    }
 
     private func cycleSort() {
         let all = MoviesSortOrder.allCases
@@ -1306,6 +2200,17 @@ struct MoviesView: View {
     }
 
     @State private var watchlistTask: Task<Void, Never>?
+
+    /// Titles on the Plex watchlist that this library holds join the Watchlist.
+    private func adoptPlexWatchlist() {
+        let k = kind
+        let store = vodStore
+        Task { @MainActor in
+            await MediaServerManager.shared.adoptPlexWatchlist(kind: k) { ids in
+                await store.itemsByTMDBID(kind: k, tmdbIDs: ids)
+            }
+        }
+    }
 
     private func refreshWatchlistItems() {
         watchlistTask?.cancel()
@@ -1386,11 +2291,51 @@ struct MoviesView: View {
     /// Hero primary action: resume when there is progress, else play.
     private func heroPrimary(_ page: MoviesHeroPage) {
         let item = page.item
+        if page.progress == nil, let entry = page.plex {
+            if page.playsOnPlex {
+                plexPlaying = PlexPlayTarget(item: entry.item, startMs: entry.item.viewOffsetMs)
+            } else {
+                // The playlist's copy, from wherever was watched last.
+                let here = WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString)
+                playMovie(item, resumePositionMs: here ?? Int32(clamping: entry.item.viewOffsetMs))
+            }
+            return
+        }
         if let p = page.progress {
             resumeFromContinueWatching(p)
         } else {
             playMovie(item, resumePositionMs: WatchProgressManager.getResumePosition(
                 vodID: item.id, serverID: item.serverID.uuidString) ?? 0)
+        }
+    }
+
+    /// "Play from Beginning" on a Continue Watching page: starts at 0 and keeps the row.
+    private func heroFromStart(_ page: MoviesHeroPage) {
+        if page.progress == nil, let entry = page.plex, page.playsOnPlex {
+            plexPlaying = PlexPlayTarget(item: entry.item, startMs: 0)
+        } else if kind == .series, let p = page.progress {
+            resumeFromContinueWatching(p, startAt: 0)
+        } else {
+            playMovie(page.item, resumePositionMs: 0)
+        }
+    }
+
+    /// Details: the playlist's page, or Plex's for a title only Plex has.
+    private func heroDetails(_ page: MoviesHeroPage) {
+        if page.plexOnly, let entry = page.plex {
+            plexDetail = plexTitle(of: entry)
+        } else {
+            navPath.append(page.item)
+        }
+    }
+
+    /// "Remove from Continue Watching": this app's row, and Plex's entry on this device.
+    private func heroRemove(_ page: MoviesHeroPage) {
+        if let p = page.progress {
+            WatchProgressManager.delete(vodID: p.vodID, serverID: p.serverID)
+        }
+        if let entry = page.plex {
+            MediaServerManager.shared.hideFromContinue(entry)
         }
     }
 
@@ -1486,17 +2431,46 @@ struct MoviesView: View {
     }
 
     #if os(iOS)
+    private var phoneExtraRows: [PhoneRow] {
+        var rows: [PhoneRow] = []
+        // Android's For You: Ready to Watch, Recommended for You, the discover rows and New in
+        // Your Library, then My Requests.
+        if showsServerRows && requestRows.ready {
+            rows.append(PhoneRow(id: "ready") { AnyView(MediaForYouRows(kind: mediaKind, playlist: playlistLookup, part: .ready)) })
+        }
+        if showsRecommended {
+            rows.append(PhoneRow(id: "recommended") {
+                AnyView(posterShelf(title: "Recommended for You", items: recommendedRow))
+            })
+        }
+        if showsCollections {
+            rows.append(PhoneRow(id: "collections") {
+                AnyView(collectionsRow)
+            })
+        }
+        if showsServerRows {
+            rows.append(PhoneRow(id: "mediaserver") { AnyView(MediaForYouRows(kind: mediaKind, playlist: playlistLookup, part: .discover)) })
+        }
+        if showsServerRows && requestRows.waiting {
+            rows.append(PhoneRow(id: "waiting") { AnyView(MediaForYouRows(kind: mediaKind, playlist: playlistLookup, part: .waiting)) })
+        }
+        return rows
+    }
+    #endif
+
+    #if os(iOS)
     /// Phone: the shared media page (Logan 2026-09-09, one template for
     /// Movies, TV Shows and DVR). This view only supplies data and cards.
     private var phoneContent: some View {
-        let gridCount = isSearching ? filteredMovies.count : libraryMovies.count
+        let grid = gridList
+        let gridCount = grid.count
         let watchlistPages = watchlistItems.map { MoviesHeroPage(item: $0, progress: nil) }
         return VStack(spacing: 0) {
             if !hiddenGroups.isEmpty && searchText.isEmpty {
                 hiddenGroupsBanner
             }
             PhoneMediaPage(
-                decks: [
+                decks: !showsDecks ? [] : [
                     PhoneDeck(title: "Continue Watching", cards: heroPages.map { page in
                         PhoneDeckCard(id: page.id) { AnyView(phoneHero(page, inWatchlistDeck: false)) }
                     }),
@@ -1504,8 +2478,10 @@ struct MoviesView: View {
                         PhoneDeckCard(id: "wl-" + page.id) { AnyView(phoneHero(page, inWatchlistDeck: true)) }
                     }),
                 ],
-                headerTitle: isSearching ? "Results" : "All \(kindTitle)",
-                headerCount: gridCount,
+                rows: phoneExtraRows,
+                showsLibrary: showsLibrary,
+                headerTitle: isSearching ? "Results" : libraryTitle,
+                headerCount: headerCount(grid),
                 headerIsUpdating: !isSearching && isUpdatingLibrary,
                 search: PhoneSearch(isActive: $showSearchField, text: $searchText,
                                     placeholder: "Search \(kindLower)", onClose: clearSearch),
@@ -1518,25 +2494,28 @@ struct MoviesView: View {
                     })
                 },
                 onFilter: { showManageGroups = true },
-                pills: genrePills,
+                headerLead: headerShowsPickChip ? { AnyView(pickChipLead) } : nil,
+                browseMenu: canBrowseBy ? { AnyView(browseByChoices(grouped: true)) } : nil,
+                pills: collectionActive || brandActive ? [] : genrePills,
                 selectedPill: $selectedGenre,
                 itemCount: gridCount,
                 cell: { index in
-                    let item = isSearching ? filteredMovies[index] : libraryMovies[index]
+                    let item = grid[index]
                     return AnyView(
-                        NavigationLink(value: item) {
-                            VODPosterCard(item: item, headers: dispatcharrHeaders)
-                        }
+                        gridPoster(item)
                         .buttonStyle(.plain)
-                        .contextMenu { watchlistMenuButton(item) }
+                        .contextMenu { gridMenu(item) }
                     )
                 },
-                emptyView: isSearching && !isSearchingLibrary ? {
+                emptyView: pickLabel != nil ? {
+                    AnyView(collectionStatusView)
+                } : isSearching && !isSearchingLibrary ? {
                     AnyView(Text("No results").scaledFont(.labelMedium.subtext()).foregroundColor(Color.contrastText(.textTertiary)))
                 } : nil,
                 railLetters: railLetters,
                 railTarget: { letter in firstGridID(for: letter) },
-                footer: TMDBPosters.isEnabled
+                // Under titles only, not under a spinner or an empty grid.
+                footer: TMDBPosters.isEnabled && gridCount > 0
                     ? { AnyView(TMDBAttributionView(style: .long)) }
                     : nil,
                 owningTab: kind == .series ? .tvShows : .movies,
@@ -1552,22 +2531,14 @@ struct MoviesView: View {
             item: page.item,
             progress: page.progress,
             backdropOverride: page.backdropOverride,
-            headers: dispatcharrHeaders,
+            headers: page.artHeaders ?? dispatcharrHeaders,
+            plex: page.plex,
             onPrimary: { heroPrimary(page) },
-            onPlayFromStart: {
-                if kind == .series, let p = page.progress {
-                    resumeFromContinueWatching(p, startAt: 0)
-                } else {
-                    playMovie(page.item, resumePositionMs: 0)
-                }
-            },
-            onDetails: { navPath.append(page.item) },
-            onRemove: (!inWatchlistDeck && page.progress != nil) ? {
-                guard let p = page.progress else { return }
-                WatchProgressManager.delete(vodID: p.vodID, serverID: p.serverID)
-            } : nil,
+            onPlayFromStart: { heroFromStart(page) },
+            onDetails: { heroDetails(page) },
+            onRemove: (!inWatchlistDeck && page.hasProgress) ? { heroRemove(page) } : nil,
             isOnWatchlist: inWatchlistDeck ? true : saved,
-            onToggleWatchlist: { WatchlistManager.toggle(page.item) },
+            onToggleWatchlist: page.plexOnly ? nil : { WatchlistManager.toggle(page.item) },
             primaryFocusID: page.id
         )
     }
@@ -1587,9 +2558,9 @@ struct MoviesView: View {
             rows.append(PhoneRow(id: "providers") {
                 AnyView(ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        DVRSegmentPill(label: "All Providers", isSelected: selectedProviderID == nil) { selectProvider(nil) }
+                        MediaGenrePill(label: "All Providers", isSelected: selectedProviderID == nil) { selectProvider(nil) }
                         ForEach(ids, id: \.self) { pid in
-                            DVRSegmentPill(label: providerNames[pid] ?? "Provider \(pid)", isSelected: selectedProviderID == pid) {
+                            MediaGenrePill(label: providerNames[pid] ?? "Provider \(pid)", isSelected: selectedProviderID == pid) {
                                 selectProvider(selectedProviderID == pid ? nil : pid)
                             }
                         }
@@ -1689,7 +2660,16 @@ struct MoviesView: View {
                             // Continue Watching IS the hero: one page per title
                             // in progress (Logan 2026-09-03), so the separate
                             // poster row is gone from this tab.
-                            let pages = heroPages
+                            let pages = showsDecks ? heroPages : []
+                            #if os(tvOS)
+                            // TV: a poster shelf like the Watchlist (Android TV parity, 2026-12-15):
+                            // one banner per title took a whole screen. A click opens Details; a
+                            // long press offers Resume, Play from Beginning and Remove.
+                            if !pages.isEmpty {
+                                continueShelf(pages)
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            #else
                             if !pages.isEmpty {
                                 // Section header above the hero (Logan
                                 // 2026-09-11), styled and inset exactly like
@@ -1748,31 +2728,37 @@ struct MoviesView: View {
                                         #endif
                                     },
                                     onPrimary: { heroPrimary($0) },
-                                    onPlayFromStart: { page in
-                                        if kind == .series, let p = page.progress {
-                                            resumeFromContinueWatching(p, startAt: 0)
-                                        } else {
-                                            playMovie(page.item, resumePositionMs: 0)
-                                        }
-                                    },
-                                    onDetails: { navPath.append($0.item) },
-                                    onRemove: { page in
-                                        guard let p = page.progress else { return }
-                                        WatchProgressManager.delete(vodID: p.vodID, serverID: p.serverID)
-                                    },
+                                    onPlayFromStart: { heroFromStart($0) },
+                                    onDetails: { heroDetails($0) },
+                                    onRemove: { heroRemove($0) },
                                     isOnWatchlist: { page in
                                         watchlistEntries.contains { $0.vodID == page.item.id
                                             && ($0.serverID == nil || $0.serverID == page.item.serverID.uuidString) }
                                     },
-                                    onToggleWatchlist: { page in WatchlistManager.toggle(page.item) }
+                                    onToggleWatchlist: { page in if !page.plexOnly { WatchlistManager.toggle(page.item) } }
                                 )
                                 #if os(tvOS)
                                 .focusSection()
                                 #endif
                                 }
                             }
+                            #endif
 
-                            let watchlist = watchlistItems
+                            #if os(tvOS)
+                            // TV with no views: Collections follow Continue Watching, ahead of the
+                            // Watchlist and Recommended, as on every AerioTV TV app.
+                            if showsCollections {
+                                collectionsRow
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            #endif
+                            // For You, as on Android: what is ready to watch right after Continue
+                            // Watching.
+                            if showsServerRows && requestRows.ready {
+                                MediaForYouRows(kind: mediaKind, playlist: playlistLookup, part: .ready)
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            let watchlist = showsDecks && !watchlistAfterServerRows ? watchlistItems : []
                             if !watchlist.isEmpty {
                                 #if os(iOS)
                                 if UIDevice.current.userInterfaceIdiom == .phone {
@@ -1814,13 +2800,46 @@ struct MoviesView: View {
                                     })
                                 #endif
                             }
+                            if showsRecommended {
+                                posterShelf(title: "Recommended for You", items: recommendedRow)
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            #if !os(tvOS)
+                            if showsCollections {
+                                collectionsRow
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            #endif
                             // No Recently Added shelf (Logan 2026-09-04): the Watchlist
                             // is the one shelf under the hero. recentlyAdded still
                             // feeds the hero's fallback page.
 
-                            let gridCount = isSearching ? filteredMovies.count : libraryMovies.count
-                            libraryHeader(title: isSearching ? "Results" : "All \(kindTitle)",
-                                          count: gridCount, showPills: !isSearching,
+                            if showsServerRows {
+                                MediaForYouRows(kind: mediaKind, playlist: playlistLookup, part: .discover)
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            #if os(tvOS)
+                            // TV For You: the Watchlist comes after what is ready, recommended,
+                            // popular and new.
+                            if watchlistAfterServerRows && !watchlistItems.isEmpty {
+                                posterShelf(title: "Watchlist", items: watchlistItems)
+                                    .padding(.leading, contentLeadingInset)
+                                    .background(GeometryReader { g in
+                                        Color.clear.onAppear { geometryBox.watchlistShelfHeight = g.size.height }
+                                            .onChange(of: g.size.height) { _, h in geometryBox.watchlistShelfHeight = h }
+                                    })
+                            }
+                            #endif
+                            // What is still waiting goes to the bottom of For You.
+                            if showsServerRows && requestRows.waiting {
+                                MediaForYouRows(kind: mediaKind, playlist: playlistLookup, part: .waiting)
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            if showsLibrary {
+                            let grid = gridList
+                            let gridCount = grid.count
+                            libraryHeader(title: isSearching ? "Results" : libraryTitle,
+                                          count: headerCount(grid), showPills: !isSearching && !collectionActive && !brandActive,
                                           onTitleTap: {
                                               // Phone (Logan 2026-09-05): the title scrolls the
                                               // library to the top of the page, rail and all.
@@ -1858,13 +2877,21 @@ struct MoviesView: View {
                                     .padding(.leading, contentLeadingInset)
                                 }
                             }
-                            Group {
-                                if isSearching {
-                                    railCatcherAndGrid(filteredMovies)
-                                } else {
-                                    railCatcherAndGrid(libraryMovies)
-                                }
+                            if pickLabel != nil, pickLoading || grid.isEmpty {
+                                collectionStatusView
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 48)
+                                    .padding(.leading, contentLeadingInset)
                             }
+                            if isSearching && !isSearchingLibrary && gridCount == 0 {
+                                Text("No results")
+                                    .scaledFont(.labelMedium.subtext())
+                                    .foregroundColor(Color.contrastText(.textSecondary))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 48)
+                                    .padding(.leading, contentLeadingInset)
+                            }
+                            railCatcherAndGrid(grid)
                                 .background(GeometryReader { g in
                                     Color.clear.preference(
                                         key: GridTopKey.self,
@@ -1875,11 +2902,12 @@ struct MoviesView: View {
                             // rides under the library grid as well as on the
                             // detail page. Appended only: no focus or scroll
                             // behavior changes.
-                            if TMDBPosters.isEnabled {
+                            if TMDBPosters.isEnabled && gridCount > 0 {
                                 TMDBAttributionView(style: .long)
                                     .padding(.horizontal, 18)
                                     .padding(.leading, contentLeadingInset)
                                     .padding(.bottom, 24)
+                            }
                             }
                         }
                     }
@@ -2176,13 +3204,13 @@ struct MoviesView: View {
                                 // the focus engine, and a first-row fallback
                                 // is always built. Never a membership scan:
                                 // that would read the whole catalog.
-                                let count = isSearching ? filteredMovies.count : libraryMovies.count
-                                if count == 0 {
+                                let grid = gridList
+                                if grid.isEmpty {
                                     heroFocusRequest = true
                                 } else if let last = lastGridFocus {
                                     gridFocus = last
                                 } else {
-                                    gridFocus = isSearching ? filteredMovies[0].id : libraryMovies[0].id
+                                    gridFocus = grid[0].id
                                 }
                                 #endif
                             },
@@ -2196,9 +3224,9 @@ struct MoviesView: View {
                             debugLog("[RAIL] movies jump \(letter) id=\(found ?? "nil") pitch=\(geometryBox.rowPitch) width=\(geometryBox.gridWidth) gridTop=\(geometryBox.gridTopVisible) offset=\(geometryBox.contentOffsetY)")
                             guard let id = found,
                                   let index = Int(id.dropFirst("grid-row-".count)),
-                                  index < libraryMovies.count else { return }
+                                  index < gridList.count else { return }
                             // One row read for the landing title, not a scan.
-                            let itemID = libraryMovies[index].id
+                            let itemID = gridList[index].id
                             if geometryBox.rowPitch > 0, geometryBox.gridWidth > 0 {
                                 #if os(tvOS)
                                 let cols = tvGridColumns
@@ -2378,11 +3406,24 @@ struct MoviesView: View {
     }
 
     /// Letters that have at least one title in the library grid (cached).
-    private var railLetters: Set<String> { derived.railLetters }
+    private var railLetters: Set<String> {
+        if collectionActive || brandActive { return [] }
+        if let merged = mergedLibrary { return merged.railLetters }
+        return derived.railLetters
+    }
+
+    /// The library with the Plex-only tiles in it, while it is the grid.
+    private var mergedLibrary: MediaGridList? {
+        guard !isSearching, !collectionActive, !brandActive, libraryTakesPlexCards, !plexCards.isEmpty,
+              let merged = libraryMerged, merged.base === derived.library else { return nil }
+        return merged
+    }
 
     /// Grid row id of the first title in this letter's bucket (cached).
     private func firstGridID(for letter: String) -> String? {
-        derived.firstGridID[letter]
+        if collectionActive || brandActive { return nil }
+        if let merged = mergedLibrary { return merged.firstAnchorByLetter[letter] }
+        return derived.firstGridID[letter]
     }
 
     private var sectionSpacing: CGFloat {
@@ -2460,7 +3501,9 @@ struct MoviesView: View {
                 }
             }
             .focused($searchCircleFocused)
-            if isSearching {
+            // Only with typed words: a picked collection clears from its own chip, or the
+            // holiday in season from its lit chip in the views row.
+            if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                 // Cancel: one press clears the query (it took reopening the
                 // field and deleting the text, Logan 2026-09-04).
                 TVNavActionCircle(systemImage: "xmark", label: "Clear Search") {
@@ -2475,6 +3518,22 @@ struct MoviesView: View {
                               isSelected: !hiddenGroups.isEmpty || !disabledProviders.isEmpty) {
                 showFilterMenu = true
             }
+            if canBrowseBy {
+                // Android TV: a pill with the grid glyph after the circles, not another circle.
+                Button { showBrowseBy = true } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 22, weight: .medium))
+                        Text(BrowseCopy.browseBy).scaledFont(.system(size: 22, weight: .medium))
+                    }
+                }
+                .buttonStyle(MoviesPillStyle(isSelected: false))
+                .accessibilityLabel(BrowseCopy.browseBy)
+            }
+        }
+        .confirmationDialog(BrowseCopy.browseBy, isPresented: $showBrowseBy, titleVisibility: .visible) {
+            browseByChoices(grouped: false)
+            Button("Cancel", role: .cancel) {}
         }
         // Native tvOS action list, same surface as the multiview tile menus.
         .confirmationDialog("Sort \(kindTitle)", isPresented: $showSortMenu, titleVisibility: .visible) {
@@ -2533,6 +3592,9 @@ struct MoviesView: View {
                                onTitleTap: (() -> Void)? = nil) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
+                if headerShowsPickChip {
+                    pickChipLead
+                } else {
                 // Plain text, but tappable on the phone: no button look.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(title)
@@ -2550,6 +3612,7 @@ struct MoviesView: View {
                 #if os(iOS)
                 .onTapGesture { if UIDevice.current.userInterfaceIdiom == .phone { onTitleTap?() } }
                 #endif
+                }
                 #if os(tvOS)
                 // Directly beside the title (Logan 2026-09-03), not
                 // pushed to the far right.
@@ -2602,6 +3665,11 @@ struct MoviesView: View {
     /// (Logan 2026-09-05: no separate row at the top).
     private var iOSHeaderControls: some View {
         HStack(spacing: 8) {
+            // Android: Browse by leads the circles.
+            if canBrowseBy {
+                Menu { browseByChoices(grouped: true) } label: { iOSCircle("square.grid.2x2") }
+                    .accessibilityLabel(BrowseCopy.browseBy)
+            }
             Button {
                 if showSearchField {
                     withAnimation(.spring(response: 0.3)) { clearSearch() }
@@ -2756,13 +3824,15 @@ struct MoviesView: View {
         searchLibrary(searchText, providerID: pid)
     }
 
-    /// Clears the search and collapses the field, landing on Search.
+    /// Clears the search and collapses the field, landing on Search. The X clears everything that
+    /// narrows the grid: the words, and a picked collection, studio or network.
     private func clearSearch() {
         searchCircleFocused = true
         DispatchQueue.main.async {
             withAnimation(.spring(response: 0.25)) {
                 showSearchField = false
                 searchText = ""
+                clearPick()
                 selectedProviderID = nil
                 personMatchName = nil
                 personMatches = []
@@ -2811,7 +3881,7 @@ struct MoviesView: View {
         }
         .buttonStyle(MoviesPillStyle(isSelected: isSelected))
         #else
-        DVRSegmentPill(label: label, isSelected: isSelected, action: action)
+        MediaGenrePill(label: label, isSelected: isSelected, action: action)
         #endif
     }
 
@@ -2825,16 +3895,13 @@ struct MoviesView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: shelfCardSpacing) {
                     ForEach(items) { item in
-                        NavigationLink(value: item) {
-                            VODPosterCard(item: item, headers: dispatcharrHeaders)
-                                .frame(width: shelfCardWidth)
-                        }
+                        gridPoster(item, width: shelfCardWidth)
                         #if os(tvOS)
                         .buttonStyle(MoviesPosterFocusStyle())
                         #else
                         .buttonStyle(.plain)
                         #endif
-                        .contextMenu { watchlistMenuButton(item) }
+                        .contextMenu { gridMenu(item) }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -2848,6 +3915,70 @@ struct MoviesView: View {
         #endif
     }
 
+    #if os(tvOS)
+    /// Continue Watching on TV: posters with how far in, opening Details on a click. Every play
+    /// action says where it plays from once a server is set up (Android PlayLabels).
+    private func continueShelf(_ pages: [MoviesHeroPage]) -> some View {
+        let named = mediaSubTab != nil
+        return VStack(alignment: .leading, spacing: shelfTitleSpacing) {
+            Text("Continue Watching")
+                .scaledFont(.headlineSmall)
+                .foregroundColor(.textPrimary)
+                .padding(.horizontal, 16)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: shelfCardSpacing) {
+                    ForEach(pages) { page in
+                        Button { heroDetails(page) } label: {
+                            VODPosterCard(item: page.item, headers: page.artHeaders ?? dispatcharrHeaders,
+                                          badge: searchBadge(page.item), progress: continueFraction(page))
+                                .frame(width: shelfCardWidth)
+                        }
+                        .buttonStyle(MoviesPosterFocusStyle())
+                        .contextMenu { continueMenu(page, named: named) }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 20)
+            }
+        }
+        .focusSection()
+    }
+    #endif
+
+    /// How far into a Continue Watching page: this app's row, else the server's place.
+    private func continueFraction(_ page: MoviesHeroPage) -> Double {
+        if let p = page.progress, p.durationMs > 0 { return min(1, Double(p.positionMs) / Double(p.durationMs)) }
+        if page.progress == nil, let e = page.plex { return e.progress }
+        return 0
+    }
+
+    /// A Continue Watching page's long press: Details, Resume, Play from Beginning, the
+    /// Watchlist and Remove.
+    @ViewBuilder
+    private func continueMenu(_ page: MoviesHeroPage, named: Bool) -> some View {
+        Button { heroDetails(page) } label: { Label("Details", systemImage: "info.circle") }
+        Button { heroPrimary(page) } label: {
+            Label(ContinueLabels.play(server: page.playsOnPlex, resuming: page.hasProgress, named: named),
+                  systemImage: "play.fill")
+        }
+        if page.hasProgress {
+            Button { heroFromStart(page) } label: {
+                Label(ContinueLabels.fromBeginning(server: page.playsOnPlex, named: named), systemImage: "gobackward")
+            }
+        }
+        if !page.plexOnly {
+            let saved = watchlistEntries.contains { $0.vodID == page.item.id
+                && ($0.serverID == nil || $0.serverID == page.item.serverID.uuidString) }
+            Button { WatchlistManager.toggle(page.item) } label: {
+                Label(saved ? "Remove from Watchlist" : "Add to Watchlist",
+                      systemImage: saved ? "bookmark.slash" : "bookmark")
+            }
+        }
+        Button(role: .destructive) { heroRemove(page) } label: {
+            Label("Remove from Continue Watching", systemImage: "trash")
+        }
+    }
+
     private var shelfTitleSpacing: CGFloat {
         #if os(tvOS)
         return 8
@@ -2859,7 +3990,8 @@ struct MoviesView: View {
         #if os(tvOS)
         return tvGridColumnSpacing
         #else
-        return 12
+        // Android's EdgeToEdgePillRow: 8 between the cards.
+        return 8
         #endif
     }
     private var shelfCardWidth: CGFloat {
@@ -2870,7 +4002,8 @@ struct MoviesView: View {
         guard w > 0 else { return 200 }
         return (w - CGFloat(tvGridColumns - 1) * tvGridColumnSpacing) / CGFloat(tvGridColumns)
         #else
-        return UIDevice.current.userInterfaceIdiom == .phone ? 96 : 120
+        // Android's Recommended for You row: 112 wide on a phone or tablet.
+        return 112
         #endif
     }
 
@@ -2887,16 +4020,14 @@ struct MoviesView: View {
         LazyVGrid(columns: columns, spacing: gridRowSpacing) {
             ForEach(items.startIndex..<items.endIndex, id: \.self) { index in
                 let item = items[index]
-                NavigationLink(value: item) {
-                    VODPosterCard(item: item, headers: dispatcharrHeaders)
-                }
+                gridPoster(item)
                 #if os(tvOS)
                 .buttonStyle(MoviesPosterFocusStyle())
                 .focused($gridFocus, equals: item.id)
                 #else
                 .buttonStyle(.plain)
                 #endif
-                .contextMenu { watchlistMenuButton(item) }
+                .contextMenu { gridMenu(item) }
                 .id(VODWindowList.anchorID(index))
                 .background(GeometryReader { g in
                     Color.clear.onAppear {
@@ -2985,11 +4116,17 @@ struct VODPosterCard: View {
     @Environment(\.aerioTextScale) private var textScale
     let item: VODDisplayItem
     var headers: [String: String] = [:]
+    /// Where the title can be watched from, on every poster.
+    var badge: String? = nil
+    /// Continue Watching: how far in, drawn as a bar along the poster's foot (no rating then).
+    var progress: Double? = nil
     /// TMDB art first when the cache has it (key set), provider poster
     /// otherwise. The card observes the cache so art lands as the
     /// background pass resolves titles.
     @ObservedObject private var art = TMDBArtCache.shared
-    private var posterURL: URL? { art.posterURL(for: item) ?? item.posterURL }
+    /// A stand-in for a title only Plex has: Plex's own art, loaded with Plex's headers.
+    private var fromPlex: Bool { item.serverID == MoviesHeroPage.plexStandIn }
+    private var posterURL: URL? { fromPlex ? item.posterURL : (art.posterURL(for: item) ?? item.posterURL) }
     /// TMDB first once matched, server otherwise (Logan 2026-11-03).
     private var cardRating: String { art.rating(for: item) ?? item.rating }
     private var cardYear: String { art.year(for: item) ?? item.releaseYear }
@@ -3011,7 +4148,9 @@ struct VODPosterCard: View {
                 .fill(Color.cardBackground)
                 .aspectRatio(2/3, contentMode: .fit)
                 .overlay {
-                    if posterURL != nil {
+                    if fromPlex {
+                        MSRemoteImage(url: posterURL, headers: headers)
+                    } else if posterURL != nil {
                         AuthPosterImage(url: posterURL, headers: headers)
                             .aspectRatio(2/3, contentMode: .fill)
                     } else {
@@ -3025,6 +4164,22 @@ struct VODPosterCard: View {
             .aspectRatio(2/3, contentMode: .fit)
             .frame(maxWidth: .infinity)
             #endif
+            .overlay(alignment: .bottom) {
+                if let progress, progress > 0 {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.black.opacity(0.6))
+                            Rectangle().fill(Color.accentPrimary)
+                                .frame(width: g.size.width * min(1, progress))
+                        }
+                    }
+                    #if os(tvOS)
+                    .frame(height: 6)
+                    #else
+                    .frame(height: 3)
+                    #endif
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             #if os(tvOS)
             .overlay(
@@ -3032,8 +4187,11 @@ struct VODPosterCard: View {
                     .stroke(isFocused ? Color.accentPrimary : .clear, lineWidth: 2.5)
             )
             #endif
+            .overlay(alignment: .topTrailing) {
+                if let badge { MSBadge(note: badge) }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if !cardRating.isEmpty {
+                if progress == nil, !cardRating.isEmpty {
                     #if os(tvOS)
                     // Readable from the couch (Logan 2026-09-05).
                     Text(cardRating)
@@ -3124,7 +4282,20 @@ struct MoviesHeroPage: Identifiable {
     let progress: WatchProgress?
     /// TMDB landscape art fetched by the owner when the row has none.
     var backdropOverride: URL? = nil
+    /// A title the Plex server has partly watched (Android ServerContinue). `item` is then the
+    /// playlist's copy when there is one, else a stand-in for the server's own title.
+    var plex: PlexContinueEntry? = nil
+    /// Image headers for a stand-in's server art; nil uses the playlist's.
+    var artHeaders: [String: String]? = nil
     var id: String { item.id }
+    /// Whether the page is part way through, here or on the server.
+    var hasProgress: Bool { progress != nil || plex != nil }
+    /// The server's title with no playlist copy.
+    var plexOnly: Bool { plex != nil && item.serverID == MoviesHeroPage.plexStandIn }
+    /// Plays through Plex: a title only Plex has, and a show's episode, which is Plex's own.
+    var playsOnPlex: Bool { plex != nil && (plexOnly || plex?.isShow == true) }
+    /// The serverID carried by stand-ins for the server's own titles.
+    static let plexStandIn = UUID(uuidString: ServerOnlyMarks.standInServerID)!
 }
 
 /// Paged hero: one full-width MoviesHero per Continue Watching title. On
@@ -3270,11 +4441,12 @@ struct MoviesHeroCarousel: View {
                 item: page.item,
                 progress: page.progress,
                 backdropOverride: page.backdropOverride,
-                headers: headers,
+                headers: page.artHeaders ?? headers,
+                plex: page.plex,
                 onPrimary: { onPrimary(page) },
                 onPlayFromStart: { onPlayFromStart(page) },
                 onDetails: { onDetails(page) },
-                onRemove: page.progress != nil ? { onRemove(page) } : nil,
+                onRemove: page.hasProgress ? { onRemove(page) } : nil,
                 isOnWatchlist: isOnWatchlist?(page) ?? false,
                 onToggleWatchlist: onToggleWatchlist.map { toggle in { toggle(page) } },
                 primaryFocusID: page.id
@@ -3289,11 +4461,12 @@ struct MoviesHeroCarousel: View {
             item: page.item,
             progress: page.progress,
             backdropOverride: page.backdropOverride,
-            headers: headers,
+            headers: page.artHeaders ?? headers,
+            plex: page.plex,
             onPrimary: { onPrimary(page) },
             onPlayFromStart: { onPlayFromStart(page) },
             onDetails: { onDetails(page) },
-            onRemove: page.progress != nil ? { onRemove(page) } : nil,
+            onRemove: page.hasProgress ? { onRemove(page) } : nil,
             isOnWatchlist: isOnWatchlist?(page) ?? false,
             onToggleWatchlist: onToggleWatchlist.map { toggle in { toggle(page) } },
             primaryFocusID: page.id
@@ -3414,6 +4587,8 @@ struct MoviesHero: View {
     let progress: WatchProgress?
     var backdropOverride: URL? = nil
     var headers: [String: String] = [:]
+    /// The Plex server's place in the title, for a page without a progress row of its own.
+    var plex: PlexContinueEntry? = nil
     /// TMDB synopsis first when cached (Logan 2026-09-04: the provider's
     /// plot arrived in Polish), provider plot otherwise.
     @ObservedObject private var art = TMDBArtCache.shared
@@ -3448,6 +4623,8 @@ struct MoviesHero: View {
         // Episode rows lead with where the viewer is in the show.
         if let p = progress, p.seasonNumber > 0 {
             parts.append("S\(p.seasonNumber) E\(p.episodeNumber)")
+        } else if progress == nil, let e = plex, e.isShow, let season = e.item.season, let episode = e.item.episode {
+            parts.append("S\(season) E\(episode)")
         }
         let d = item.durationText
         if !d.isEmpty { parts.append(d) }
@@ -3456,21 +4633,33 @@ struct MoviesHero: View {
         return parts
     }
 
+    /// Position and length in ms: this app's row first, the server's otherwise.
+    private var place: (position: Int64, duration: Int64)? {
+        if let p = progress { return (Int64(p.positionMs), Int64(p.durationMs)) }
+        if let e = plex { return (e.item.viewOffsetMs, e.item.durationMs) }
+        return nil
+    }
+
+    private var hasProgress: Bool { progress != nil || plex != nil }
+
     private var remainingLabel: String? {
-        guard let p = progress, p.durationMs > 0 else { return nil }
-        let leftMin = max(0, Int((p.durationMs - p.positionMs) / 60_000))
+        guard let p = place, p.duration > 0 else { return nil }
+        let leftMin = max(0, Int((p.duration - p.position) / 60_000))
         if leftMin >= 60 { return "\(leftMin / 60) h \(leftMin % 60) min left" }
         return "\(leftMin) min left"
     }
 
     private var fraction: Double {
-        guard let p = progress, p.durationMs > 0 else { return 0 }
-        return Double(p.positionMs) / Double(p.durationMs)
+        guard let p = place, p.duration > 0 else { return 0 }
+        return Double(p.position) / Double(p.duration)
     }
 
     /// TMDB art first when a key is set, then the provider's (Logan
     /// 2026-09-04), then the poster.
     private var artworkURL: URL? { backdropOverride ?? item.backdropURL ?? item.posterURL }
+
+    /// A stand-in for a title only Plex has: its poster comes from Plex with Plex's headers.
+    private var fromPlex: Bool { item.serverID == MoviesHeroPage.plexStandIn }
 
     #if os(tvOS)
     private let heroHeight: CGFloat = 420
@@ -3549,7 +4738,15 @@ struct MoviesHero: View {
     @ViewBuilder
     private var artwork: some View {
         GeometryReader { geo in
-            if let url = artworkURL {
+            if fromPlex, let width = portraitArtWidth {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    MSRemoteImage(url: artworkURL, headers: headers)
+                        .frame(width: width, height: geo.size.height)
+                        .clipped()
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            } else if let url = artworkURL {
                 let image = AuthPosterImage(url: url,
                                             headers: headers,
                                             onImageLoaded: { size in
@@ -3584,6 +4781,7 @@ struct MoviesHero: View {
     /// slot. Unknown until the bitmap lands, so the first pass draws the
     /// landscape slot and swaps once measured.
     private var portraitArtWidth: CGFloat? {
+        if fromPlex { return (heroHeight * 2 / 3).rounded() }
         guard let s = artPixelSize, s.width > 0, s.height > 0 else { return nil }
         let ratio = s.width / s.height
         // Only TRUE portrait (under 0.8, same cutoff as the Live TV preview
@@ -3684,13 +4882,16 @@ struct MoviesHero: View {
         .frame(maxHeight: .infinity, alignment: .bottom)
     }
 
-    private var hasOptions: Bool { onToggleWatchlist != nil || onRemove != nil }
+    /// Hide / Unhide sits in the options menu too (Android parity); a stand-in for a title only
+    /// Plex has is not the playlist's to hide.
+    private var hideable: Bool { item.serverID != MoviesHeroPage.plexStandIn }
+    private var hasOptions: Bool { onToggleWatchlist != nil || onRemove != nil || hideable }
 
     private var actions: some View {
         HStack(spacing: 12) {
             primaryButton
             #if os(tvOS)
-            if progress != nil {
+            if hasProgress {
                 heroFocusable(MoviesHeroButton(title: "Play from Beginning", systemImage: "gobackward",
                                                isPrimary: false, action: onPlayFromStart), role: "start")
             }
@@ -3703,7 +4904,7 @@ struct MoviesHero: View {
                                                isPrimary: false, action: { showOptions = true }), role: "options")
             }
             #else
-            if progress != nil {
+            if hasProgress {
                 MoviesHeroButton(title: "", systemImage: "gobackward",
                                  isPrimary: false, action: onPlayFromStart)
             }
@@ -3729,6 +4930,7 @@ struct MoviesHero: View {
                           systemImage: isOnWatchlist ? "bookmark.slash" : "bookmark")
                 }
             }
+            if hideable { HiddenVODStore.menuButton(item) }
             if let onRemove {
                 Button(role: .destructive, action: onRemove) {
                     Label("Remove from Continue Watching", systemImage: "trash")
@@ -3747,7 +4949,7 @@ struct MoviesHero: View {
     @ViewBuilder
     private var primaryButton: some View {
         heroFocusable(MoviesHeroButton(
-            title: progress != nil ? "Resume" : "Play",
+            title: hasProgress ? "Resume" : "Play",
             systemImage: "play.fill", isPrimary: true, action: onPrimary), role: "primary")
     }
 
@@ -4493,6 +5695,32 @@ struct MoviesPillStyle: ButtonStyle {
 }
 #endif
 
+
+#if os(iOS)
+/// The genre, provider and collection pills of Movies and TV Shows on a phone or iPad: Android's
+/// GenrePill, 15 pt medium in an 18 by 7 capsule, filled with the accent when selected.
+struct MediaGenrePill: View {
+    @ObservedObject private var themeLive = ThemeManager.shared
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .scaledFont(.system(size: 15, weight: .medium))
+                .foregroundColor(isSelected ? .appBackground : .textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(isSelected ? Color.accentPrimary : Color.elevatedBackground))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+#endif
 
 #if os(iOS)
 /// Applies the phone rail's park offset and fade. The ONLY observer of the
