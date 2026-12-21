@@ -174,4 +174,37 @@ import Foundation
     held.unreachable = ["plex", "emby-a1"]
     await held.watch.report(film, state: "stopped", positionMs: 30, durationMs: 100 * minute).value
     eq(held.watch.pending, [], "a server signed out of meanwhile holds nothing")
+
+    // MARK: A whole season
+
+    let home = FakeServer(shows: [aShow("9", tmdb: "77")], episodes: ["9": (1...4).map { anEpisode("9\($0)", of: "9", 1, $0) }])
+    let other = FakeServer(.emby, id: "emby-a1", shows: [aShow("60", tmdb: "77")],
+                           episodes: ["60": (1...4).map { anEpisode("6\($0)", of: "60", 1, $0) }])
+    let season = (1...4).map { WatchedTitle(anEpisode("9\($0)", of: "9", 1, $0)) }
+    let whole = await WatchRig([home, other])
+    await whole.watch.markAll(season, watched: true).value
+    eq(home.calls, ["episodes 9", "watched 91", "watched 92", "watched 93", "watched 94"], "the season's own server, read once")
+    eq(other.calls, ["episodes 60", "watched 61", "watched 62", "watched 63", "watched 64"], "and the other")
+    eq(whole.saved.count, 0, "nothing is held")
+    home.clearCalls(); other.clearCalls()
+    await whole.watch.markAll(season, watched: false).value
+    check(home.calls == ["episodes 9"] && other.calls == ["episodes 60"], "episodes already as asked are not sent")
+
+    // One that cannot be reached holds up nothing, and is told later.
+    whole.unreachable = ["plex"]
+    await whole.watch.markAll(season, watched: true).value
+    eq(whole.watch.pending.map(\.ratingKey), ["91", "92", "93", "94"], "held for the one away")
+    eq(whole.saved.count, 1, "saved once")
+    check(other.calls.contains("watched 64"), "the other got it")
+    whole.unreachable = []
+    home.setSilent(true); home.clearCalls()
+    await whole.watch.markAll(season, watched: true).value
+    eq(home.calls, ["episodes 9", "watched 91", "watched 92"], "asked no more after failing twice")
+    eq(whole.watch.pending.count, 4, "all of it still held")
+    home.setSilent(false)
+    await whole.watch.markAll(season, watched: true).value
+    eq(whole.watch.pending, [], "let go once it gets through")
+    home.clearCalls()
+    await whole.watch.markAll([WatchedTitle(aMovie("1", tmdb: "5"))], watched: true).value
+    eq(home.calls, ["watched 1"], "a title that is no episode goes as it is")
 }

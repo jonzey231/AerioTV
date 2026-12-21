@@ -288,8 +288,19 @@ check(PendingReports.isStale(rep("a", 1000), serverSeenSec: 2, nowMs: 1500), "se
 check(!PendingReports.isStale(rep("a", 1000), serverSeenSec: 0, nowMs: 1500), "fresh")
 check(PendingReports.isStale(rep("a", 0), serverSeenSec: 0, nowMs: 31 * 24 * 3600 * 1000), "too old")
 var many: [PendingReports.Report] = []
-for i in 0..<60 { many = PendingReports.add(many, rep("k\(i)", Int64(i))) }
-eq(many.count, 50, "limit")
+for i in 0..<510 { many = PendingReports.add(many, rep("k\(i)", Int64(i))) }
+eq(many.count, 500, "limit")
+
+// MARK: SeasonMarking
+
+let seen = WatchMark(positionMs: 0, durationMs: 0, isFinished: true, updatedMs: 1)
+let begun = WatchMark(positionMs: 5, durationMs: 9, isFinished: false, updatedMs: 1)
+check(SeasonMarking.allWatched(["a", "b"], marks: ["a": seen, "b": seen]), "every episode watched")
+check(!SeasonMarking.allWatched(["a", "b"], marks: ["a": seen, "b": begun]), "one part way")
+check(!SeasonMarking.allWatched(["a", "b"], marks: ["a": seen]), "one not started")
+check(!SeasonMarking.allWatched([], marks: [:]), "an empty season is not watched")
+eq(SeasonMarking.label(season: 2, allWatched: false), "Mark Season 2 as Watched", "season label")
+eq(SeasonMarking.label(season: 2, allWatched: true), "Mark Season 2 as Unwatched", "season label back")
 
 // MARK: DiscoverBadge (DiscoverBadgeTest)
 

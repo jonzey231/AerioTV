@@ -880,6 +880,14 @@ final class MediaServerManager: ObservableObject {
         await refreshContinue()
     }
 
+    /// A whole season's episodes, on every server that has them.
+    func markWatched(_ titles: [WatchedTitle], watched: Bool) async {
+        let known = titles.filter { setUpTags.contains(ServerRef.tag(of: $0.key)) }
+        guard !known.isEmpty else { return }
+        await watch.markAll(known, watched: watched).value
+        await refreshContinue()
+    }
+
     /// Sends what could not be sent before, unless the server has seen the title since.
     private func sendPending() async {
         await watch.sendPending { key in self.plexLibraryItem(ratingKey: key)?.lastViewedAt ?? 0 }

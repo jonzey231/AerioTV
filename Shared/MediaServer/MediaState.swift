@@ -123,7 +123,8 @@ enum ContinueHide {
 /// Watch state the media server has not taken yet, kept until it can be sent. Only the newest
 /// report of each title is kept.
 enum PendingReports {
-    private static let limit = 50
+    /// Room for whole seasons marked while a server is away.
+    private static let limit = 500
     private static let maxAgeMs: Int64 = 30 * 24 * 60 * 60 * 1000
 
     /// `watched` nil is a resume position; otherwise the title was marked watched or unwatched.
@@ -321,6 +322,18 @@ struct WatchMark: Sendable, Equatable {
     var isFinished: Bool
     /// When it was last played, in milliseconds.
     var updatedMs: Int64
+}
+
+/// Marking a whole season of a playlist show, from the marks its page draws.
+enum SeasonMarking {
+    /// Every episode watched through: the season offers to be unwatched instead.
+    static func allWatched(_ episodeIDs: [String], marks: [String: WatchMark]) -> Bool {
+        !episodeIDs.isEmpty && episodeIDs.allSatisfy { marks[$0]?.isFinished == true }
+    }
+
+    static func label(season: Int, allWatched: Bool) -> String {
+        "Mark Season \(season) as \(allWatched ? "Unwatched" : "Watched")"
+    }
 }
 
 /// Draws a playlist title's marks from the media server as well as from this device, so something

@@ -268,6 +268,8 @@ struct VODDetailView: View {
     @State private var plexPlaying: PlexPlayTarget?
     /// Set once the person picks a season, so a late resume target does not move them off it.
     @State private var seasonPicked = false
+    /// The season whose marks are about to go, while the person is asked.
+    @State private var seasonToClear: VODSeason?
     /// The phone's synopsis opened past four lines.
     @State private var plotExpanded = false
     #if os(iOS)
@@ -631,7 +633,7 @@ struct VODDetailView: View {
                     if usesTVMovieLayout {
                         #if os(tvOS)
                         tvMovieHero
-                        if item.type == .series { tvSeasonsSection }
+                        if item.type == .series { confirmsSeasonClear(tvSeasonsSection) }
                         #endif
                     } else {
                         #if os(iOS)
@@ -648,7 +650,7 @@ struct VODDetailView: View {
                         #endif
                     }
                     if item.type == .series, !usesTVMovieLayout {
-                        episodeSection
+                        confirmsSeasonClear(episodeSection)
                     }
                     #if os(iOS)
                     // Phone: the same TMDB-recommendations-in-library strip
@@ -1056,6 +1058,7 @@ struct VODDetailView: View {
         } else if let series = fullSeries, !series.seasons.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 if series.seasons.count > 1 {
+                    let marks = progressByEpisodeID
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             ForEach(Array(series.seasons.enumerated()), id: \.offset) { idx, season in
@@ -1065,6 +1068,7 @@ struct VODDetailView: View {
                                 }
                                 .buttonStyle(MoviesPillStyle(isSelected: selectedSeason == idx))
                                 .focused($focusedSeason, equals: idx)
+                                .contextMenu { seasonMenu(idx, season, marks: marks) }
                             }
                         }
                         .padding(.horizontal, 56)
@@ -1092,13 +1096,7 @@ struct VODDetailView: View {
                                 }
                                 .focused($focusedEpisodeID, equals: ep.id)
                                 .contextMenu {
-                                    let watched = progressByEpisodeID[ep.id]?.isFinished == true
-                                    Button {
-                                        toggleWatched(ep, watched: !watched)
-                                    } label: {
-                                        Label(watched ? "Mark as Unwatched" : "Mark as Watched",
-                                              systemImage: watched ? "eye.slash" : "checkmark.circle")
-                                    }
+                                    episodeMenu(ep, watched: progressByEpisodeID[ep.id]?.isFinished == true)
                                 }
                             }
                         }
@@ -1128,6 +1126,7 @@ struct VODDetailView: View {
         if !aboveStrip, let left = peopleEpisodeID, episodes.contains(where: { $0.id == left }) { return left }
         return StripEntry.id(in: episodes.map(\.id), marks: progressByEpisodeID) ?? episodes.first?.id
     }
+    #endif
 
     /// Long press on an episode card. Watched writes a finished row (kept
     /// so Continue Watching can advance past it); Unwatched deletes it.
@@ -1144,7 +1143,56 @@ struct VODDetailView: View {
         }
     }
 
-    #endif
+    /// "Mark as Watched / Unwatched" for one episode, and for its season when the show has no
+    /// season buttons to long press.
+    @ViewBuilder
+    private func episodeMenu(_ ep: VODEpisode, watched: Bool) -> some View {
+        Button {
+            toggleWatched(ep, watched: !watched)
+        } label: {
+            Label(watched ? "Mark as Unwatched" : "Mark as Watched",
+                  systemImage: watched ? "eye.slash" : "checkmark.circle")
+        }
+        if let seasons = fullSeries?.seasons, seasons.count == 1 {
+            seasonMenu(0, seasons[0], marks: progressByEpisodeID)
+        }
+    }
+
+    /// Long press on a season. Unwatched asks first, since the resume points go too.
+    private func seasonMenu(_ index: Int, _ season: VODSeason, marks: [String: WatchMark]) -> some View {
+        let watched = SeasonMarking.allWatched(season.episodes.map(\.id), marks: marks)
+        return Button {
+            // The page stays on the season being marked.
+            selectedSeason = index
+            seasonPicked = true
+            if watched { seasonToClear = season } else { markSeason(season, watched: true) }
+        } label: {
+            Label(SeasonMarking.label(season: season.seasonNumber, allWatched: watched),
+                  systemImage: watched ? "eye.slash" : "checkmark.circle")
+        }
+    }
+
+    private func markSeason(_ season: VODSeason, watched: Bool) {
+        let episodes = season.episodes.sorted { $0.episodeNumber < $1.episodeNumber }.map { ep in
+            WatchProgressManager.SeasonEpisode(
+                vodID: ep.id, title: episodeLaunchTitle(ep), posterURL: ep.posterURL?.absoluteString,
+                streamURL: ep.streamURL?.absoluteString, serverID: ep.serverID.uuidString,
+                seriesID: ep.seriesID, seasonNumber: ep.seasonNumber, episodeNumber: ep.episodeNumber)
+        }
+        WatchProgressManager.markSeason(episodes, watched: watched)
+    }
+
+    /// Asked before a season's marks and resume points go.
+    private func confirmsSeasonClear(_ content: some View) -> some View {
+        content.alert("Clear all Season \(seasonToClear?.seasonNumber ?? 0) progress?",
+                      isPresented: Binding(get: { seasonToClear != nil }, set: { if !$0 { seasonToClear = nil } }),
+                      presenting: seasonToClear) { season in
+            Button("Cancel", role: .cancel) {}
+            Button("Mark as Unwatched", role: .destructive) { markSeason(season, watched: false) }
+        } message: { _ in
+            Text("Every episode will be marked as unwatched, and resume points are removed.")
+        }
+    }
 
     /// Related titles (TMDB recommendations, library only). Matching runs
     /// off the main thread over a snapshot: the first version walked all
@@ -1582,6 +1630,7 @@ struct VODDetailView: View {
             } else if let series = fullSeries, !series.seasons.isEmpty {
                 // Season picker
                 if series.seasons.count > 1 {
+                    let marks = progressByEpisodeID
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(Array(series.seasons.enumerated()), id: \.offset) { idx, season in
@@ -1604,6 +1653,7 @@ struct VODDetailView: View {
                                 #else
                                 .buttonStyle(.plain)
                                 #endif
+                                .contextMenu { seasonMenu(idx, season, marks: marks) }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1615,6 +1665,7 @@ struct VODDetailView: View {
                     let episodes = series.seasons[selectedSeason].episodes
                     ForEach(episodes) { ep in
                         episodeRow(ep)
+                            .contextMenu { episodeMenu(ep, watched: progressByEpisodeID[ep.id]?.isFinished == true) }
                     }
                 }
             }

@@ -103,19 +103,96 @@ final class ServerWatch {
         }
     }
 
-    /// Runs `work` after everything already asked for about `key`.
+    /// Marks a season's episodes on every server that has them. Each server's episodes are read once
+    /// and only those that differ are sent. A server is told one at a time, and one that fails twice
+    /// in a row is not asked again: the rest is held for it.
+    @discardableResult
+    func markAll(_ titles: [WatchedTitle], watched: Bool) -> Task<Void, Never> {
+        line(titles.map(\.key)) { [weak self] in
+            guard let self else { return }
+            let session = self.host.session
+            let byServer = Dictionary(grouping: await self.unlike(titles, watched: watched)) { ServerRef.tag(of: $0.key) }
+            let answers: [(copy: Copy, ok: Bool)] = await withTaskGroup(of: [(copy: Copy, ok: Bool)].self) { group in
+                for (tag, copies) in byServer {
+                    group.addTask {
+                        guard let server = await session(tag) else { return copies.map { (copy: $0, ok: false) } }
+                        var out: [(copy: Copy, ok: Bool)] = []
+                        var failed = 0
+                        for copy in copies {
+                            var ok = false
+                            if failed < 2 { ok = await server.markWatched(copy.key, watched: watched) }
+                            failed = ok ? 0 : failed + 1
+                            out.append((copy: copy, ok: ok))
+                        }
+                        return out
+                    }
+                }
+                var all: [(copy: Copy, ok: Bool)] = []
+                for await some in group { all += some }
+                return all
+            }
+            let took = Set(answers.filter(\.ok).map(\.copy.key))
+            self.drop { took.contains($0.ratingKey) }
+            self.keep(answers.filter { !$0.ok }.map(\.copy), watched: watched)
+        }
+    }
+
+    /// The servers' copies of these episodes that are not yet as they should be. An episode's own
+    /// copy is told even when its server does not list it now, so that one can be held.
+    private func unlike(_ titles: [WatchedTitle], watched: Bool) async -> [Copy] {
+        let library = host.library()
+        let session = host.session
+        var lists: [String: [ServerItem]] = [:]
+        for show in Set(titles.compactMap { $0.episode?.showKey }) {
+            let shows = Set([show] + library.others(of: show, isMovie: false).map(\.ratingKey))
+            await withTaskGroup(of: (String, [ServerItem]?).self) { group in
+                for key in shows {
+                    group.addTask { (key, await session(ServerRef.tag(of: key))?.episodes(showKey: key)) }
+                }
+                for await (key, items) in group { lists[key] = items }
+            }
+        }
+        var out: [Copy] = []
+        for title in titles {
+            let own = Copy(key: title.key, durationMs: title.durationMs, checksLength: title.checksLength)
+            guard let episode = title.episode else {
+                out += await copies(title, remember: false)
+                continue
+            }
+            let shows = [episode.showKey] + library.others(of: episode.showKey, isMovie: false).map(\.ratingKey)
+            for show in shows {
+                let hits = (lists[show] ?? []).filter { $0.season == episode.season && $0.episode == episode.number }
+                guard hits.count == 1 else {
+                    if show == episode.showKey { out.append(own) }
+                    continue
+                }
+                let hit = hits[0]
+                let differs = watched ? hit.viewCount == 0 || hit.viewOffsetMs > 0 : hit.viewCount > 0 || hit.viewOffsetMs > 0
+                if differs { out.append(Copy(key: hit.ratingKey, durationMs: hit.durationMs, checksLength: true)) }
+            }
+        }
+        return out
+    }
+
     private func line(_ key: String, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        line([key], work)
+    }
+
+    /// Runs `work` after everything already asked for about any of `keys`.
+    private func line(_ keys: [String], _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         nextId += 1
         let id = nextId
-        let before = tails[key]?.task
+        let before = keys.compactMap { tails[$0]?.task }
         let task = Task { @MainActor [weak self] in
-            await before?.value
+            for earlier in before { await earlier.value }
             await work()
-            guard let self, self.tails[key]?.id == id else { return }
-            self.tails[key] = nil
-            self.reports[key] = nil
+            guard let self else { return }
+            for key in keys where self.tails[key]?.id == id {
+                self.tails[key] = nil
+                self.reports[key] = nil
+            }
         }
-        tails[key] = (id, task)
+        for key in keys { tails[key] = (id, task) }
         return task
     }
 
@@ -202,6 +279,20 @@ final class ServerWatch {
         guard let serverId = host.serverIds()[ServerRef.tag(of: key)] else { return }
         pending = PendingReports.add(pending, PendingReports.Report(
             serverId: serverId, ratingKey: key, positionMs: positionMs, durationMs: durationMs, watched: watched, atMs: host.nowMs()))
+        host.save(pending)
+    }
+
+    /// Several marks held at once, saved once.
+    private func keep(_ copies: [Copy], watched: Bool) {
+        let ids = host.serverIds()
+        let now = host.nowMs()
+        let reports = copies.compactMap { copy in
+            ids[ServerRef.tag(of: copy.key)].map {
+                PendingReports.Report(serverId: $0, ratingKey: copy.key, positionMs: 0, durationMs: copy.durationMs, watched: watched, atMs: now)
+            }
+        }
+        guard !reports.isEmpty else { return }
+        pending = reports.reduce(pending, PendingReports.add)
         host.save(pending)
     }
 

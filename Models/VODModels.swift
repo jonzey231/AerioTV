@@ -316,6 +316,55 @@ enum WatchProgressManager {
                      seasonNumber: Int? = nil, episodeNumber: Int? = nil,
                      upNextQueue: String? = nil) {
         guard let context = modelContext else { return }
+        write(in: context, vodID: vodID, title: title, positionMs: positionMs, durationMs: durationMs,
+              posterURL: posterURL, vodType: vodType, isFinished: isFinished, streamURL: streamURL,
+              serverID: serverID, seriesID: seriesID, seasonNumber: seasonNumber, episodeNumber: episodeNumber,
+              upNextQueue: upNextQueue)
+        try? context.save()
+        NotificationCenter.default.post(name: .watchProgressDidChange, object: nil)
+        // A playlist title the Plex server also has is reported there as well.
+        MediaPlaylistWatch.shared.saved(vodID: vodID, title: title, vodType: vodType,
+                                        positionMs: Int64(positionMs), durationMs: Int64(durationMs), isFinished: isFinished)
+    }
+
+    /// One episode of a season marked as a whole.
+    struct SeasonEpisode {
+        let vodID: String
+        let title: String
+        let posterURL: String?
+        let streamURL: String?
+        let serverID: String
+        let seriesID: String
+        let seasonNumber: Int
+        let episodeNumber: Int
+    }
+
+    /// A whole season watched or unwatched: the same rows as marking each episode, in order, but
+    /// saved, synced and sent to the media servers once.
+    static func markSeason(_ episodes: [SeasonEpisode], watched: Bool) {
+        guard let context = modelContext, !episodes.isEmpty else { return }
+        for ep in episodes {
+            let matches = matchingProgress(context: context, vodID: ep.vodID)
+            guard watched else {
+                for row in matches where row.serverID == ep.serverID || row.serverID == nil { context.delete(row) }
+                continue
+            }
+            // Already watched: it keeps the day it was.
+            if pickMatch(matches, serverID: ep.serverID, claimLegacy: true)?.isFinished == true { continue }
+            write(in: context, vodID: ep.vodID, title: ep.title, positionMs: 0, durationMs: 0,
+                  posterURL: ep.posterURL, vodType: "episode", isFinished: true, streamURL: ep.streamURL,
+                  serverID: ep.serverID, seriesID: ep.seriesID, seasonNumber: ep.seasonNumber,
+                  episodeNumber: ep.episodeNumber, upNextQueue: nil)
+        }
+        try? context.save()
+        NotificationCenter.default.post(name: .watchProgressDidChange, object: nil)
+        MediaPlaylistWatch.shared.seasonMarked(vodIDs: episodes.map(\.vodID), watched: watched)
+    }
+
+    /// `save` without saving the context or telling anyone.
+    private static func write(in context: ModelContext, vodID: String, title: String, positionMs: Int32, durationMs: Int32,
+                              posterURL: String?, vodType: String, isFinished: Bool, streamURL: String?, serverID: String?,
+                              seriesID: String?, seasonNumber: Int?, episodeNumber: Int?, upNextQueue: String?) {
         // The title is playing: a launch annotation held for it is written
         // first, in the order an ordinary launch writes them.
         if let held = deferredAnnotation, held.key == "\(serverID ?? "")|\(vodID)" {
@@ -365,11 +414,6 @@ enum WatchProgressManager {
                 advanceUpNext(from: progress, context: context)
             }
         }
-        try? context.save()
-        NotificationCenter.default.post(name: .watchProgressDidChange, object: nil)
-        // A playlist title the Plex server also has is reported there as well.
-        MediaPlaylistWatch.shared.saved(vodID: vodID, title: title, vodType: vodType,
-                                        positionMs: Int64(positionMs), durationMs: Int64(durationMs), isFinished: isFinished)
     }
 
     /// Metadata-only upsert. Use this when playback has NOT produced a
