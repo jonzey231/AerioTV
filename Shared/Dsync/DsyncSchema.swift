@@ -1192,10 +1192,20 @@ enum DsyncAccountSecret {
     /// What is a secret in each sign-in part.
     private static let SECRETS = ["plexAccount": ["token"], "embyAccount": ["token", "address", "seerrSession"]]
     private static let DIGEST_SUFFIX = "Sha256"
+    /// A sign-in kept whole in the Keychain: the only member of what is saved in its place.
+    private static let WHOLE = "signInSha256"
 
-    static func redact(_ o: DsyncObject, save: (_ digest: String, _ token: String) -> Void) -> DsyncObject {
-        walk(o) { account, secrets in
-            DsyncObject(account.entries.map { name, value in
+    /// [name] is the store key of the copy; one of the sign-ins' category may hold only its parts.
+    static func redact(_ o: DsyncObject, name: String = "", save: (_ digest: String, _ token: String) -> Void) -> DsyncObject {
+        walk(o, isAccounts(name)) { account, secrets in
+            guard let secrets else {
+                // From a server this version does not know: which members are secret cannot be told.
+                let text = DsyncJSONEncoder.encode(account)
+                let digest = DsyncSecretCache.digest(text)
+                save(digest, text)
+                return DsyncObject([(WHOLE, .string(digest))])
+            }
+            return DsyncObject(account.entries.map { name, value in
                 guard secrets.contains(name), let secret = value.asStr, !secret.isEmpty else { return (name, value) }
                 let digest = DsyncSecretCache.digest(secret)
                 save(digest, secret)
@@ -1205,8 +1215,11 @@ enum DsyncAccountSecret {
     }
 
     /// An account with a secret that is gone is left out, so it is never sent without one.
-    static func restore(_ o: DsyncObject, load: (_ digest: String) -> String?) -> DsyncObject {
-        walk(o) { account, secrets in
+    static func restore(_ o: DsyncObject, name: String = "", load: (_ digest: String) -> String?) -> DsyncObject {
+        walk(o, isAccounts(name)) { account, secrets in
+            // Also for a server this version knows: an earlier one may have kept its sign-in whole.
+            if let digest = account[WHOLE]?.asStr { return load(digest).flatMap { DsyncJSONParser.parseObject($0) } }
+            guard let secrets else { return account }
             var out: [(String, DsyncJSON)] = []
             for (name, value) in account.entries {
                 guard let secret = secrets.first(where: { $0 + DIGEST_SUFFIX == name }), let digest = value.asStr else {
@@ -1220,14 +1233,21 @@ enum DsyncAccountSecret {
         }
     }
 
-    private static func walk(_ o: DsyncObject, _ change: (DsyncObject, [String]) -> DsyncObject?) -> DsyncObject {
+    private static func isAccounts(_ name: String) -> Bool { name.hasSuffix("|" + DsyncKey.mediaServerAccounts.suffix) }
+
+    /// [accounts] is inside the sign-ins' category, where every part is a sign-in; one not in
+    /// [SECRETS] is changed with no list of its secrets. A sign-out holds none and stays as it is.
+    private static func walk(_ o: DsyncObject, _ accounts: Bool, _ change: (DsyncObject, [String]?) -> DsyncObject?) -> DsyncObject {
         var out: [(String, DsyncJSON)] = []
         for (key, value) in o.entries {
             guard let child = value.asObject else { out.append((key, value)); continue }
             if let secrets = SECRETS[key] {
                 if let changed = change(child, secrets) { out.append((key, .object(changed))) }
+            } else if accounts, key != "data" {
+                if child["removed"] == .bool(true) { out.append((key, value)); continue }
+                if let changed = change(child, nil) { out.append((key, .object(changed))) }
             } else {
-                out.append((key, .object(walk(child, change))))
+                out.append((key, .object(walk(child, accounts || key == DsyncKey.mediaServerAccounts.suffix, change))))
             }
         }
         return DsyncObject(out)

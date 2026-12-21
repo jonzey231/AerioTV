@@ -482,8 +482,8 @@ final class MediaServerManager: ObservableObject {
 
     func signOutPlex() {
         cancelPlexSignIn()
-        // A request server signed in to with Emby stays.
-        let keepsSeerr = config.seerrViaEmby
+        // A request server signed in to with another server stays.
+        let keepsSeerr = config.seerrURL != nil && !config.seerrViaPlex
         if !keepsSeerr { disconnectSeerr(record: false) }
         _ = KeychainHelper.delete(scoped(MediaServerSecretKey.plexAccount))
         _ = KeychainHelper.delete(scoped(MediaServerSecretKey.plexServer))
@@ -1124,7 +1124,8 @@ final class MediaServerManager: ObservableObject {
 
     private func sessionFor(_ client: SeerrClient) async -> String? {
         if let s = seerrSession { return s }
-        guard !config.seerrViaEmby, let token = plexAccountToken else { return nil }
+        // Only one signed in to with Plex signs in again on its own.
+        guard config.seerrViaPlex, let token = plexAccountToken else { return nil }
         if case .ok(let session) = await client.signIn(plexToken: token) {
             seerrSession = session
             _ = KeychainHelper.save(session, for: scoped(MediaServerSecretKey.seerrSession))
@@ -1626,13 +1627,15 @@ final class MediaServerManager: ObservableObject {
             if config.embyConnected { adoptSeerrViaEmby(url) }
             return
         }
+        // A kind this version does not know waits for an update: Plex would only be refused.
+        guard (SharedSetup.seerrKind(doc) ?? ServerKind.plex.label) == ServerKind.plex.label else { return }
         guard plexAccountToken != nil else { return }
         // The home address stays: it is per device and not shared.
         await connectSeerr(address: url, home: config.seerrHomeURL ?? "")
     }
 
     private func signOutPlexQuietly() {
-        let keepsSeerr = config.seerrViaEmby
+        let keepsSeerr = config.seerrURL != nil && !config.seerrViaPlex
         if !keepsSeerr { disconnectSeerr(record: false) }
         _ = KeychainHelper.delete(scoped(MediaServerSecretKey.plexAccount))
         _ = KeychainHelper.delete(scoped(MediaServerSecretKey.plexServer))

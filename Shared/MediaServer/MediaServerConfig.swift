@@ -38,6 +38,8 @@ struct MediaServerConfig: Codable, Equatable {
     var seerrConnected: Bool { seerrURL != nil }
     /// The request server was signed in to with the Emby account.
     var seerrViaEmby: Bool { seerrURL != nil && seerrKind == ServerKind.emby.label }
+    /// No kind is one connected before kinds were kept, which is Plex's.
+    var seerrViaPlex: Bool { seerrURL != nil && (seerrKind ?? ServerKind.plex.label) == ServerKind.plex.label }
 
     /// Signed out of Plex. Emby and the request server are left as they are.
     mutating func clearPlex() {

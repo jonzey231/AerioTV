@@ -1340,13 +1340,37 @@ do {
     var kept: [String: String] = [:]
     let stored = DsyncAccountSecret.redact(bucket) { kept[$0] = $1 }
     let text = DsyncJSONEncoder.encode(stored)
-    check(!text.contains("secret") && text.contains("u1") && kept.count == 3, "the saved copy holds none of them")
+    check(!text.contains("secret") && text.contains("u1") && kept.count == 4, "the saved copy holds none of them")
     eq(DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored) { kept[$0] }), DsyncJSONEncoder.encode(bucket), "they come back, in place")
     let session = DsyncSecretCache.digest("ses-secret")
     let partly = DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored) { $0 == session ? nil : kept[$0] })
     check(!partly.contains("embyAccount") && partly.contains("later"), "one missing: the sign-in is left out, the rest stays")
+    check(!text.contains("\"later\":{\"x\"") && kept.count == 4, "a sign-in this version does not know is kept whole")
     let signedOut = obj(#"{"embyAccount":{"removed":true,"changedAt":9}}"#)
     eq(DsyncJSONEncoder.encode(DsyncAccountSecret.redact(signedOut) { _, _ in check(false, "a sign-out has no secret") }), DsyncJSONEncoder.encode(signedOut), "a sign-out stays as it is")
+}
+
+// Nor any part of a sign-in from a server this version does not know, whichever copy holds it.
+do {
+    let parts = #"{"futureAccount":{"token":"tok-secret","keys":["key-secret"],"where":{"address":"adr-secret"},"on":true,"changedAt":5},"goneAccount":{"removed":true,"changedAt":6}}"#
+    let copies = [
+        ("braw|pid|default|app", obj(#"{"categories":{"mediaServerAccounts":{"data":\#(parts)},"favorites":{"data":{"later":{"x":1}}}}}"#)),
+        ("raw|pid|default|mediaServerAccounts", obj(#"{"updatedAt":"t","data":\#(parts)}"#)),
+        ("data|pid|default|mediaServerAccounts", obj(parts)),
+    ]
+    for (name, copy) in copies {
+        var kept: [String: String] = [:]
+        let stored = DsyncAccountSecret.redact(copy, name: name) { kept[$0] = $1 }
+        let text = DsyncJSONEncoder.encode(stored)
+        check(!text.contains("secret") && kept.count == 1, "\(name): the saved copy holds none of it")
+        check(text.contains("goneAccount") && text.contains("removed"), "\(name): a sign-out stays")
+        eq(DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored, name: name) { kept[$0] }), DsyncJSONEncoder.encode(copy), "\(name): it comes back whole")
+        check(!DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored, name: name) { _ in nil }).contains("futureAccount"), "\(name): gone from the Keychain: left out")
+    }
+    // An app updated to know the server still reads what the earlier one kept whole.
+    let whole = #"{"token":"t","userId":"u","changedAt":5}"#
+    let back = DsyncAccountSecret.restore(obj(#"{"embyAccount":{"signInSha256":"d"}}"#), name: "data|pid|default|mediaServerAccounts") { $0 == "d" ? whole : nil }
+    eq(DsyncJSONEncoder.encode(back), #"{"embyAccount":\#(whole)}"#, "read once the server is known")
 }
 
 do {
