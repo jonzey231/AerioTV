@@ -1,21 +1,24 @@
 import SwiftUI
 
-/// Settings > Media Server: Plex and Emby sign-in and server, the request server (Seerr), and which
-/// libraries to show. With nothing connected the rest of the app is unchanged.
+/// Settings > Media Server: each server's sign-in and libraries, and the request server (Seerr).
+/// With nothing connected the rest of the app is unchanged.
 struct MediaServerSettingsView: View {
     @ObservedObject private var m = MediaServerManager.shared
     @State private var address = ""
     @State private var home = ""
     @State private var connecting = false
     /// Held only while its field is on screen; never saved or logged.
-    @State private var embyPassword = ""
+    @State private var requestPassword = ""
     @State private var confirmSignOut = false
+    @StateObject private var emby = MediaServerManager.shared.signInModel(.emby)
+    @StateObject private var jellyfin = MediaServerManager.shared.signInModel(.jellyfin)
 
     var body: some View {
         List {
             profilesSection
             plexSection
-            EmbySettingsSections()
+            UserServerSections(emby)
+            UserServerSections(jellyfin)
             if m.serverConnected { seerrSection }
             if m.plexConnected && !m.availableLibraries.isEmpty { librariesSection }
             if let text = m.message {
@@ -28,11 +31,16 @@ struct MediaServerSettingsView: View {
             home = m.config.seerrHomeURL ?? ""
         }
         .task { await m.loadLibraryIfNeeded() }
+        // Leaving the page stops waiting for a code.
+        .onDisappear {
+            emby.leave()
+            jellyfin.leave()
+        }
         .confirmationDialog("Sign out of Plex?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { m.signOutPlex() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            if !m.config.seerrViaEmby { Text("This also disconnects the request server on this device.") }
+            if m.config.seerrURL == nil || m.config.seerrViaPlex { Text("This also disconnects the request server on this device.") }
         }
     }
 
@@ -46,10 +54,10 @@ struct MediaServerSettingsView: View {
 
     @ViewBuilder private var profilesSection: some View {
         if hasOtherProfiles {
-            let copy = MediaServerCopy.ownAccounts(on: m.perProfile, emby: m.embyConnected)
+            let copy = MediaServerCopy.ownAccounts(on: m.perProfile, others: m.othersConnected)
             Section {
                 Toggle(copy.title, isOn: Binding(get: { m.perProfile }, set: { m.setPerProfile($0) }))
-                if m.perProfile && (m.plexSignedIn || m.embyConnected) {
+                if m.perProfile && (m.plexSignedIn || m.othersConnected) {
                     Button("Apply to All Profiles") { m.applyToAllProfiles() }
                 }
             } header: {
@@ -113,7 +121,7 @@ struct MediaServerSettingsView: View {
             if m.config.seerrConnected {
                 row("Server Address", m.config.seerrURL ?? "")
                 if let h = m.config.seerrHomeURL { row("Home Network Address", h) }
-                row("Status", m.seerrSignedIn ? "Connected" : m.config.seerrViaEmby ? "Sign-in needed" : "Not signed in")
+                row("Status", m.seerrSignedIn ? "Connected" : m.seerrNeedsPassword ? "Sign-in needed" : "Not signed in")
                 Toggle("Notify Me When Ready", isOn: Binding(
                     get: { m.config.notifyReady },
                     set: { on in
@@ -121,11 +129,11 @@ struct MediaServerSettingsView: View {
                         if on { Task { await MediaRequestBackground.requestPermission() } }
                         MediaRequestBackground.update()
                     }))
-                if m.config.seerrViaEmby && !m.seerrSignedIn {
-                    SecureField("Emby Password", text: $embyPassword)
-                    Button(connecting ? "Connecting" : "Sign In with Emby") {
+                if let kind = m.seerrPasswordKind, m.seerrNeedsPassword {
+                    SecureField("\(kind.label) Password", text: $requestPassword)
+                    Button(connecting ? "Connecting" : "Sign In with \(kind.label)") {
                         let password = takePassword()
-                        connect { await m.renewSeerr(embyPassword: password) }
+                        connect { await m.renewSeerr(password: password) }
                     }
                     .disabled(connecting)
                 }
@@ -143,23 +151,24 @@ struct MediaServerSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     #endif
-                if m.seerrAsksForEmby { SecureField("Emby Password", text: $embyPassword) }
-                Button(connecting ? "Connecting" : m.seerrAsksForEmby ? "Sign In with Emby" : "Connect") {
-                    let password = m.seerrAsksForEmby ? takePassword() : nil
-                    connect { await m.connectSeerr(address: address, home: home, embyPassword: password) }
+                let kind = m.seerrPasswordKind
+                if let kind { SecureField("\(kind.label) Password", text: $requestPassword) }
+                Button(connecting ? "Connecting" : kind.map { "Sign In with \($0.label)" } ?? "Connect") {
+                    let password = takePassword()
+                    connect { await m.connectSeerr(address: address, home: home, with: kind ?? .plex, password: password) }
                 }
                 .disabled(connecting || address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         } header: {
             Text("Seerr")
         } footer: {
-            Text(m.config.seerrViaEmby || (m.seerrAsksForEmby && !m.config.seerrConnected) ? MediaServerCopy.seerrFooterEmby : MediaServerCopy.seerrFooter)
+            Text(MediaServerCopy.seerrFooter(via: m.seerrPasswordKind))
         }
     }
 
     private func takePassword() -> String {
-        defer { embyPassword = "" }
-        return embyPassword
+        defer { requestPassword = "" }
+        return requestPassword
     }
 
     private func connect(_ work: @escaping @MainActor () async -> Void) {

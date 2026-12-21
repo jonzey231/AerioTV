@@ -119,6 +119,6 @@ extension MediaServerManager {
             tmdbId: isMovie ? item.movie?.tmdbID : item.series?.tmdbID,
             cleanTitle: LibraryTitle.clean(VODDisplayItem.strippingTrailingYears(item.name)),
             year: Int(item.releaseYear))
-        return SourceBadge.card(onServer: copy != nil, standIn: item.serverID == MoviesHeroPage.plexStandIn, emby: embyConnected)
+        return SourceBadge.card(onServer: copy != nil, standIn: item.serverID == MoviesHeroPage.plexStandIn, others: othersConnected)
     }
 }

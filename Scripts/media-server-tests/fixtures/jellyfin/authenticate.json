@@ -1,0 +1,50 @@
+{
+  "User": {
+    "Name": "alex",
+    "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+    "Id": "0000000000000000000000000000a001",
+    "PrimaryImageTag": "52f09dadfcb027085d14b0e96d744bd4",
+    "HasPassword": true,
+    "HasConfiguredPassword": true,
+    "HasConfiguredEasyPassword": false,
+    "EnableAutoLogin": false,
+    "LastActivityDate": "2026-12-21T12:57:39.6651184Z"
+  },
+  "SessionInfo": {
+    "PlayState": {
+      "CanSeek": false,
+      "IsPaused": false,
+      "IsMuted": false,
+      "RepeatMode": "RepeatNone",
+      "PlaybackOrder": "Default"
+    },
+    "AdditionalUsers": [],
+    "Capabilities": {
+      "PlayableMediaTypes": [],
+      "SupportedCommands": [],
+      "SupportsMediaControl": false,
+      "SupportsPersistentIdentifier": true
+    },
+    "RemoteEndPoint": "192.168.1.20:8096",
+    "PlayableMediaTypes": [],
+    "Id": "2241ec8761cf41453f27519d1f28a272",
+    "UserId": "0000000000000000000000000000a001",
+    "UserName": "alex",
+    "Client": "AerioTV",
+    "LastActivityDate": "2026-12-21T12:57:39.6701337Z",
+    "LastPlaybackCheckIn": "0001-01-01T00:00:00.0000000Z",
+    "DeviceName": "Android",
+    "DeviceId": "device-1",
+    "ApplicationVersion": "1",
+    "IsActive": true,
+    "SupportsMediaControl": false,
+    "SupportsRemoteControl": false,
+    "NowPlayingQueue": [],
+    "HasCustomDeviceName": false,
+    "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+    "UserPrimaryImageTag": "52f09dadfcb027085d14b0e96d744bd4",
+    "SupportedCommands": []
+  },
+  "AccessToken": "token-secret",
+  "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d"
+}

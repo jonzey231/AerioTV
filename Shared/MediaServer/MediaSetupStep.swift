@@ -4,7 +4,7 @@ import Foundation
 /// as the Android app, so a household sees one setup on every device. Foundation only.
 enum MediaSetupCopy {
     static let title = "Movies and TV from your own servers"
-    static let body = "Sign in to Plex or Emby to watch your own libraries next to your playlist, and to request movies and shows. You can do this later in Settings."
+    static let body = "Sign in to Plex, Emby or Jellyfin to watch your own libraries next to your playlist, and to request movies and shows. You can do this later in Settings."
     static let signIn = "Sign In to Plex"
     static let skip = "Skip for Now"
     static let laterHint = "You can do this later in Settings > Media Server."
@@ -22,10 +22,14 @@ enum MediaSetupCopy {
     static let pickServer = "Which Plex server?"
 
     static let doneTitle = "You're set up"
-    static func embyLine(_ server: String) -> String { "Emby: \(server)" }
-    static func plexLine(_ server: String) -> String { "Plex: \(server)" }
+    static func serverLine(_ kind: ServerKind, _ server: String) -> String { "\(kind.label): \(server)" }
+    /// For each server not signed in to yet.
+    static func signInAlso(_ kind: ServerKind) -> String { "Also Sign In to \(kind.label)" }
     static let looking = "Looking for your request server..."
     static func foundLine(_ address: String) -> String { "Request server found at \(address)" }
+    static func requestsOn(_ kind: ServerKind) -> String { "Requests are on. Signed in with your \(kind.label) account." }
+    static func password(_ kind: ServerKind) -> String { "\(kind.label) Password" }
+    static func passwordNote(_ kind: ServerKind) -> String { "Signs in with your \(kind.label) account. The password is sent once and never kept." }
     static let useIt = "Use It"
     static let notNow = "Not Now"
     static let addressLabel = "Request Server Address (Optional)"
@@ -34,7 +38,10 @@ enum MediaSetupCopy {
     static let notFoundTV = "No request server found. To add one, open Settings > Media Server on your phone. It reaches this TV by itself."
     static let notFoundPhone = "No request server found. If you have one, enter its address."
 
-    static let sameAccountQuestion = "Does everyone use the same Plex account?"
+    /// The answer covers every media server, so with one other than Plex it does not name Plex alone.
+    static func sameAccountQuestion(others: Bool) -> String {
+        others ? "Does everyone use the same media server account?" : "Does everyone use the same Plex account?"
+    }
     static let sameAccount = "Same Account"
     static let ownAccounts = "Each Has Their Own"
     static let done = "Done"
@@ -55,7 +62,7 @@ enum MediaSetupRules {
 
     /// The request server addresses to try, best first: the one another device already uses, then
     /// port 5055 on the media server's home addresses and on the Dispatcharr host. No duplicates.
-    static func candidates(synced: String?, plexConnections: [PlexConnection], dispatcharrURL: String?, embyAddress: String? = nil) -> [String] {
+    static func candidates(synced: String?, plexConnections: [PlexConnection], dispatcharrURL: String?, addresses: [String] = []) -> [String] {
         var out: [String] = []
         func add(_ s: String?) {
             guard let s, !s.isEmpty, !out.contains(s) else { return }
@@ -63,7 +70,7 @@ enum MediaSetupRules {
         }
         if let synced, case .ok(let u) = SeerrAddress.parse(synced) { add(u) }
         for c in plexConnections where c.local && !c.relay { add(onSeerrPort(c.uri)) }
-        if let embyAddress, EmbyPlayback.route(embyAddress) == .local { add(onSeerrPort(embyAddress)) }
+        for address in addresses where ServerPlayback.route(address) == .local { add(onSeerrPort(address)) }
         add(onSeerrPort(dispatcharrURL))
         return out
     }

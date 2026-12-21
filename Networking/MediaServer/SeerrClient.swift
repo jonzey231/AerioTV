@@ -33,13 +33,13 @@ struct SeerrClient: Sendable {
         await signIn("/auth/plex", ["authToken": plexToken])
     }
 
-    /// Signs in with the Emby account. The password is sent once and never kept. Seerr and
-    /// Jellyseerr take Emby's sign-in at the Jellyfin address.
-    func signIn(embyUser: String, password: String) async -> SeerrSignIn {
-        await signIn("/auth/jellyfin", ["username": embyUser, "password": password])
+    /// Signs in with an Emby or Jellyfin account. The password is sent once and never kept. Seerr
+    /// and Jellyseerr take both at the Jellyfin address.
+    func signIn(user: String, password: String) async -> SeerrSignIn {
+        await signIn("/auth/jellyfin", ["username": user, "password": password])
     }
 
-    /// Which media server the request server is set up for (`MediaServerCopy.seerrRefusedEmby`).
+    /// Which media server the request server is set up for (see `SeerrConnector`).
     func mediaServerType() async -> Int? {
         guard let r = await send("GET", "/settings/public", session: nil), (200...299).contains(r.status) else { return nil }
         return SeerrParser.mediaServerType(r.body)

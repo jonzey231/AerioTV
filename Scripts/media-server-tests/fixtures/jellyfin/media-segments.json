@@ -1,0 +1,13 @@
+{
+  "Items": [
+    {
+      "Id": "0000000000000000000000000000c001",
+      "ItemId": "00000000000000000000000000000211",
+      "Type": "Intro",
+      "StartTicks": 300000000,
+      "EndTicks": 1200000000
+    }
+  ],
+  "TotalRecordCount": 1,
+  "StartIndex": 0
+}

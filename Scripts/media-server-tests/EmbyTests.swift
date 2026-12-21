@@ -37,9 +37,9 @@ func embyServer(_ override: @escaping @Sendable (MediaHTTPRequest) -> MediaHTTPR
     }
 }
 
-private func session(_ transport: FakeTransport, plays: EmbyPlays = EmbyPlays(), libraries: [String]? = nil) -> EmbyMediaSession {
+private func session(_ transport: FakeTransport, plays: ServerPlays = ServerPlays(), libraries: [String]? = nil) -> EmbyMediaSession {
     EmbyMediaSession(client: EmbyClient(transport: transport, deviceId: "device 1", version: "9.9"), baseURL: "http://192.168.1.20:8096/emby",
-                     token: "token-secret", userId: "user-1", serverId: EmbyTag.of(serverKey), libraryKeys: libraries, route: .local, plays: plays)
+                     token: "token-secret", userId: "user-1", serverId: ServerKind.emby.tag(serverKey), libraryKeys: libraries, route: .local, plays: plays)
 }
 
 func embyTests() async {
@@ -53,16 +53,16 @@ func embyTests() async {
 
 private func embyParserTests() {
     let info = EmbyParser.serverInfo(emby("system-info-public"))
-    eq(info, EmbyServerInfo(id: serverKey, name: "Home Emby", version: "4.10.3.0", localAddress: "http://192.168.1.20:8096"), "server info")
-    eq(EmbyParser.serverInfo(#"{"Id":"a","LocalAddress":"http://old:8096"}"#), EmbyServerInfo(id: "a", name: "Emby", version: nil, localAddress: "http://old:8096"),
+    eq(info, UserServerInfo(id: serverKey, name: "Home Emby", version: "4.10.3.0", localAddress: "http://192.168.1.20:8096"), "server info")
+    eq(EmbyParser.serverInfo(#"{"Id":"a","LocalAddress":"http://old:8096"}"#), UserServerInfo(id: "a", name: "Emby", version: nil, localAddress: "http://old:8096"),
        "an older server gives one address")
     check(EmbyParser.serverInfo(#"{"ServerName":"x"}"#) == nil, "no id, no server")
-    eq(EmbyParser.users(emby("users-public")), [EmbyServerUser(id: "user-1", name: "alex", hasPassword: true), EmbyServerUser(id: "user-2", name: "kids", hasPassword: false)], "users")
+    eq(EmbyParser.users(emby("users-public")), [ServerUser(id: "user-1", name: "alex", hasPassword: true), ServerUser(id: "user-2", name: "kids", hasPassword: false)], "users")
     eq(EmbyParser.users(#"[{"Id":"1"},{"Name":"x"},5]"#), [], "rows that name nobody are skipped")
     let signIn = EmbyParser.signIn(emby("authenticate"))
-    eq(signIn, EmbySignIn(token: "token-secret", userId: "user-1", userName: "alex", serverId: serverKey), "sign-in")
+    eq(signIn, UserSignIn(token: "token-secret", userId: "user-1", userName: "alex", serverId: serverKey), "sign-in")
     check(!"\(signIn!)".contains("secret"), "printing a sign-in shows no token")
-    eq(EmbyParser.signIn(#"{"AccessToken":"t","User":{"Id":"u","ServerId":"s"}}"#), EmbySignIn(token: "t", userId: "u", userName: "", serverId: "s"), "the user says which server")
+    eq(EmbyParser.signIn(#"{"AccessToken":"t","User":{"Id":"u","ServerId":"s"}}"#), UserSignIn(token: "t", userId: "u", userName: "", serverId: "s"), "the user says which server")
     for bad in [#"{"AccessToken":"t"}"#, #"{"User":{"Id":"u","ServerId":"s"}}"#, #"{"AccessToken":"t","User":{"ServerId":"s"}}"#, #"{"AccessToken":"t","User":{"Id":"u"}}"#] {
         check(EmbyParser.signIn(bad) == nil, "not a sign-in: \(bad)")
     }
@@ -131,40 +131,40 @@ private func embyParserTests() {
 }
 
 private func embyRulesTests() {
-    eq(EmbyTag.of("8D3C-2f:6/a"), "emby-8d3c-2f6a", "a tag holds letters, digits and dashes")
-    eq(ServerKind.ofTag(EmbyTag.of(serverKey)), .emby, "and is Emby's")
+    eq(ServerKind.emby.tag("8D3C-2f:6/a"), "emby-8d3c-2f6a", "a tag holds letters, digits and dashes")
+    eq(ServerKind.ofTag(ServerKind.emby.tag(serverKey)), .emby, "and is Emby's")
 
     for (typed, address) in [
         ("192.168.1.20", "http://192.168.1.20:8096"), (" 192.168.1.20:8920/ ", "http://192.168.1.20:8920"), ("http://nas.local", "http://nas.local"),
         ("https://emby.example.com/", "https://emby.example.com"), ("HTTPS://emby.example.com/emby/", "https://emby.example.com"),
         ("https://example.com/media/Emby", "https://example.com/media"), ("[fd00::1]", "http://[fd00::1]:8096"), ("nas", "http://nas:8096"),
         ("http://user:pass@nas:1", "http://nas:1"),
-    ] { eq(EmbyAddress.normalize(typed), address, "address typed as \(typed)") }
-    eq(EmbyAddress.normalize("http://[fd00::5]:8096/"), "http://[fd00::5]:8096", "an IPv6 address keeps its brackets")
+    ] { eq(ServerAddress.normalize(typed, root: EmbyClient.root), address, "address typed as \(typed)") }
+    eq(ServerAddress.normalize("http://[fd00::5]:8096/", root: EmbyClient.root), "http://[fd00::5]:8096", "an IPv6 address keeps its brackets")
     eq(EmbyParser.page(#"{"Items":[]}"#), ServerPage(items: [], totalSize: 0), "a page with no total counts what it holds")
     eq(EmbyParser.connectServers(#"[{"SystemId":"s","AccessKey":"k","Url":"https://e.example.test"}]"#)?.first?.name, "Emby", "a server with no name")
-    for bad in ["", "   ", "/", "ftp://nas", "my server", "http://", "/emby"] { check(EmbyAddress.normalize(bad) == nil, "not an address: \(bad)") }
+    for bad in ["", "   ", "/", "ftp://nas", "my server", "http://", "/emby"] { check(ServerAddress.normalize(bad, root: EmbyClient.root) == nil, "not an address: \(bad)") }
     eq(EmbyClient.base("http://nas:8096/"), "http://nas:8096/emby", "the API root")
     eq(EmbyClient.base("http://nas:8096/Emby"), "http://nas:8096/Emby", "given with the root")
 
     for home in ["http://192.168.1.20:8096", "http://10.0.0.2", "http://172.16.0.1", "http://172.31.9.9", "http://127.0.0.1", "http://169.254.1.1", "http://localhost:1",
-                 "http://nas.local", "http://[fd12::1]:8096", "http://[fe80::1]", "http://[::1]"] { eq(EmbyPlayback.route(home), .local, "\(home) is at home") }
+                 "http://nas.local", "http://[fd12::1]:8096", "http://[fe80::1]", "http://[::1]"] { eq(ServerPlayback.route(home), .local, "\(home) is at home") }
     for away in ["https://emby.example.com", "http://172.32.0.1", "http://8.8.8.8", "http://192.169.1.1", "http://10.0.0", "http://10.0.0.999", "http://10.example.com",
-                 "http://[2001:db8::1]", "http://[::2]", "nonsense", ""] { eq(EmbyPlayback.route(away), .remote, "\(away) is away") }
+                 "http://[2001:db8::1]", "http://[::2]", "nonsense", ""] { eq(ServerPlayback.route(away), .remote, "\(away) is away") }
 
-    if case .explain(let why)? = EmbyPlayback.fixFor(cannotPlayHere: true, httpStatus: 403, alreadyTranscoding: false) {
+    if case .explain(let why)? = ServerPlayback.fixFor(.emby, cannotPlayHere: true, httpStatus: 403, alreadyTranscoding: false) {
         check(why.hasPrefix("Emby would not play this title."), "a refusal is explained")
     } else { check(false, "403 is explained") }
-    check(EmbyPlayback.fixFor(cannotPlayHere: false, httpStatus: 401, alreadyTranscoding: true) != nil, "401 too, whatever was tried")
-    eq(EmbyPlayback.fixFor(cannotPlayHere: true, httpStatus: 0, alreadyTranscoding: false), .useTranscode, "a format this device cannot play")
-    check(EmbyPlayback.fixFor(cannotPlayHere: true, httpStatus: 0, alreadyTranscoding: true) == nil, "is converted once")
-    check(EmbyPlayback.fixFor(cannotPlayHere: false, httpStatus: 500, alreadyTranscoding: false) == nil, "a network failure is not one")
+    check(ServerPlayback.fixFor(.emby, cannotPlayHere: false, httpStatus: 401, alreadyTranscoding: true) != nil, "401 too, whatever was tried")
+    eq(ServerPlayback.fixFor(.emby, cannotPlayHere: true, httpStatus: 0, alreadyTranscoding: false), .useTranscode, "a format this device cannot play")
+    check(ServerPlayback.fixFor(.emby, cannotPlayHere: true, httpStatus: 0, alreadyTranscoding: true) == nil, "is converted once")
+    check(ServerPlayback.fixFor(.emby, cannotPlayHere: false, httpStatus: 500, alreadyTranscoding: false) == nil, "a network failure is not one")
 }
 
 private func embyClientTests() async {
     let net = embyServer()
     let client = EmbyClient(transport: net, deviceId: "device 1", version: "9.9")
-    eq(await client.server(at: "192.168.1.20"), EmbyServer(id: serverKey, name: "Home Emby", address: "http://192.168.1.20:8096"), "a server at a typed address")
+    eq(await client.server(at: "192.168.1.20"), UserServer(id: serverKey, name: "Home Emby", address: "http://192.168.1.20:8096"), "a server at a typed address")
     eq(net.last?.url, "http://192.168.1.20:8096/emby/System/Info/Public", "asked at the API root")
     eq(net.last?.timeout, 4, "and not waited for long")
     check(net.last?.headers["X-Emby-Token"] == nil, "before a sign-in there is no token to send")
@@ -180,8 +180,8 @@ private func embyClientTests() async {
     let account = EmbyConnectAccount(userId: "connect-user-7", token: "connect-token-secret")
     let before = net.requests.count
     let joined = await client.join(connect[0], account: account)
-    eq(joined?.server, EmbyServer(id: serverKey, name: "Home Emby", address: "http://192.168.1.20:8096"), "joined at home")
-    eq(joined?.signIn, EmbySignIn(token: "server-token-secret", userId: "user-1", userName: "alex", serverId: serverKey), "with the server's own token")
+    eq(joined?.server, UserServer(id: serverKey, name: "Home Emby", address: "http://192.168.1.20:8096"), "joined at home")
+    eq(joined?.signIn, UserSignIn(token: "server-token-secret", userId: "user-1", userName: "alex", serverId: serverKey), "with the server's own token")
     let calls = net.requests.dropFirst(before)
     eq(calls.map { pathOf($0.url) }, ["/emby/System/Info/Public", "/emby/Connect/Exchange", "/emby/Users/user-1"], "asked who it is before any key is sent")
     eq(calls.map { $0.headers["X-Emby-Token"] }, [nil, "access-key-secret", "server-token-secret"], "each key where it belongs")
@@ -243,7 +243,7 @@ private func embySessionTests() async {
 
     // MARK: Play sessions
 
-    let plays = EmbyPlays()
+    let plays = ServerPlays()
     let watch = embyServer()
     func tell(_ state: String, _ ms: Int64) async -> Bool { await session(watch, plays: plays).timeline("101", state: state, positionMs: ms, durationMs: 6_942_000) }
     check(await tell("playing", 1_000), "playing")
@@ -270,12 +270,12 @@ private func embySessionTests() async {
     eq(refusing.requests.count, 1, "and is not half said")
     check(await session(refusing).timeline("101", state: "playing", positionMs: 9_000, durationMs: 1) == false, "a start that fails")
     let stuck = embyServer { pathOf($0.url).hasSuffix("/Stopped") ? res(500) : nil }
-    let kept = EmbyPlays()
+    let kept = ServerPlays()
     let id = kept.of("101").id
     check(await session(stuck, plays: kept).timeline("101", state: "stopped", positionMs: 9_000, durationMs: 1) == false, "a stop that fails")
     eq(kept.of("101").id, id, "keeps the play session for the next try")
 
-    let converting = EmbyPlays()
+    let converting = ServerPlays()
     let tc = embyServer()
     let address = session(tc, plays: converting).transcodeURL(ratingKey: "101", maxKbps: 4_000, sessionId: "ignored")?.absoluteString ?? ""
     eq(address, "\(root)/Videos/101/master.m3u8?DeviceId=device%201&PlaySessionId=\(converting.of("101").id)&VideoCodec=h264&AudioCodec=aac&VideoBitRate=4000000&AudioBitRate=192000&MaxAudioChannels=2&EnableAutoStreamCopy=true",
@@ -361,7 +361,7 @@ private func embyConnectTests() async {
 
     let small = library(movies: 400, shows: 0)
     let plex = FakeServer(movies: (0..<400).map { aMovie("\($0)", tmdb: "\($0 + 1)") })
-    let sessions = [EmbyTag.of(serverKey): TaggedSession(session(small)), "plex": TaggedSession(plex)]
+    let sessions = [ServerKind.emby.tag(serverKey): TaggedSession(session(small)), "plex": TaggedSession(plex)]
     var both = MultiServerLibrary()
     await ServerLibraryReader.each(Array(sessions.keys), session: { sessions[$0] }) { await ServerLibraryReader.read($0) } take: { _, rows in both.take(rows) }
     eq(counts(small), ["Views": 1, "Items": 3], "Emby beside Plex costs what it costs alone")

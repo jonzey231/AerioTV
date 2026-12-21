@@ -1,0 +1,38 @@
+{
+  "Items": [
+    {
+      "Name": "The Matrix",
+      "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+      "Id": "00000000000000000000000000000105",
+      "DateCreated": "2026-12-21T12:56:53.5660942Z",
+      "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "ChannelId": null,
+      "RunTimeTicks": 3600000000,
+      "ProductionYear": 1999,
+      "ProviderIds": {
+        "Imdb": "tt0133093",
+        "Tmdb": "603"
+      },
+      "IsFolder": false,
+      "Type": "Movie",
+      "UserData": {
+        "PlayedPercentage": 16.666666666666664,
+        "PlaybackPositionTicks": 600000000,
+        "PlayCount": 1,
+        "IsFavorite": true,
+        "LastPlayedDate": "2026-12-21T12:57:49.2519614Z",
+        "Played": false,
+        "Key": "00000000-0000-0000-0000-000000000105",
+        "ItemId": "00000000000000000000000000000105"
+      },
+      "VideoType": "VideoFile",
+      "ImageTags": {
+        "Primary": "06975d2c7e167751b5a5b42be5118cd7"
+      },
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    }
+  ],
+  "TotalRecordCount": 1,
+  "StartIndex": 0
+}

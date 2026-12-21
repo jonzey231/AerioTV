@@ -382,13 +382,14 @@ private func setupTests() {
     eq(MediaSetupRules.candidates(synced: "http://192.168.1.5:5055", plexConnections: [PlexConnection(uri: "http://192.168.1.5:32400", local: true, relay: false)],
                                   dispatcharrURL: "http://192.168.1.5"), ["http://192.168.1.5:5055"], "the same address once")
     check(!MediaSetupRules.asksSameAccount(adultProfiles: 0), "no adults")
-    eq(MediaSetupCopy.plexLine("Basement"), "Plex: Basement", "done: Plex line")
+    eq(MediaSetupCopy.serverLine(.plex, "Basement"), "Plex: Basement", "done: Plex line")
     eq(MediaSetupCopy.foundLine("http://192.168.1.5:5055"), "Request server found at http://192.168.1.5:5055", "found line")
     eq(MediaSetupCopy.finishTitle(server: ""), "Your home uses Plex. Sign in to finish.", "an empty server name")
     let words = [MediaSetupCopy.title, MediaSetupCopy.body, MediaSetupCopy.signIn, MediaSetupCopy.skip, MediaSetupCopy.laterHint,
                  MediaSetupCopy.codeLead, MediaSetupCopy.codeLeadQr, MediaSetupCopy.waiting, MediaSetupCopy.cancel, MediaSetupCopy.pickServer,
                  MediaSetupCopy.doneTitle, MediaSetupCopy.looking, MediaSetupCopy.useIt, MediaSetupCopy.notNow, MediaSetupCopy.addressLabel,
-                 MediaSetupCopy.connect, MediaSetupCopy.notFoundTV, MediaSetupCopy.notFoundPhone, MediaSetupCopy.sameAccountQuestion,
+                 MediaSetupCopy.connect, MediaSetupCopy.notFoundTV, MediaSetupCopy.notFoundPhone, MediaSetupCopy.sameAccountQuestion(others: false), MediaSetupCopy.sameAccountQuestion(others: true),
+                 MediaSetupCopy.signInAlso(.emby), MediaSetupCopy.requestsOn(.emby), MediaSetupCopy.password(.emby), MediaSetupCopy.passwordNote(.emby),
                  MediaSetupCopy.sameAccount, MediaSetupCopy.ownAccounts, MediaSetupCopy.done, MediaSetupCopy.tryAgain, MediaSetupCopy.connecting]
     check(words.allSatisfy { !$0.isEmpty && !$0.contains("  ") }, "setup words are all there")
     eq(MediaSetupCopy.signIn, "Sign In to Plex", "the same sign-in words as Android")

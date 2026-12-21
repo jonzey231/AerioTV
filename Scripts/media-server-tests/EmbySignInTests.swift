@@ -22,7 +22,7 @@ import Foundation
 /// A sign-in under test, and what it handed over.
 @MainActor private final class SignInProbe {
     let net: FakeTransport
-    private(set) var kept: [(EmbyServer, EmbySignIn)] = []
+    private(set) var kept: [(UserServer, UserSignIn)] = []
     private(set) var model: EmbySignInModel!
 
     init(_ net: FakeTransport, pause: @escaping @Sendable () async -> Void = {}) {
@@ -57,10 +57,10 @@ import Foundation
     m.pick(server, users[0])
     eq(m.step, .password(server, userName: "alex"), "a user with a password is asked for it")
     await p.after { $0.signIn(server, userName: " alex ", password: "wrong") }
-    check(m.error == EmbyCopy.refused && p.kept.isEmpty && !m.busy, "a wrong password")
+    check(m.error == ServerSignInCopy.refused(.emby) && p.kept.isEmpty && !m.busy, "a wrong password")
     eq(m.step, .password(server, userName: "alex"), "can be typed again")
     await p.after { $0.signIn(server, userName: "  ", password: "x") }
-    eq(m.error, EmbyCopy.enterName, "a name is needed")
+    eq(m.error, ServerSignInCopy.enterName, "a name is needed")
     await p.after { $0.signIn(server, userName: " alex ", password: "right") }
     check(p.kept.count == 1 && p.kept[0].0 == server && p.kept[0].1.token == "token-secret", "signed in once")
     check(m.step == .idle && m.error == nil && !m.busy, "and done")
@@ -78,7 +78,7 @@ import Foundation
     let silent = SignInProbe(FakeTransport { _ in nil })
     silent.model.typeAddress()
     await silent.after { $0.submitAddress("192.168.1.20") }
-    check(silent.model.error == EmbyCopy.noServer && silent.model.step == .address, "no server there")
+    check(silent.model.error == ServerSignInCopy.noServer(.emby) && silent.model.step == .address, "no server there")
 
     let hidden = SignInProbe(embyServer { pathOf($0.url).hasSuffix("/Users/Public") ? res200("[]") : nil })
     await hidden.after { $0.submitAddress("192.168.1.20") }
@@ -249,7 +249,7 @@ private func seerrWithEmbyTests() async {
         pathOf(req.url).hasSuffix("/auth/jellyfin") ? MediaHTTPResponse(status: 200, body: "{}", setCookie: "connect.sid=abc; Path=/") : res200(fixtureText("settings-public-emby.json"))
     }
     let client = SeerrClient(transport: ok, baseURL: "http://192.168.1.5:5055")
-    eq(await client.signIn(embyUser: "alex", password: "pw-secret"), .ok(session: "connect.sid=abc"), "signed in with Emby")
+    eq(await client.signIn(user: "alex", password: "pw-secret"), .ok(session: "connect.sid=abc"), "signed in with Emby")
     eq(ok.last?.url, "http://192.168.1.5:5055/api/v1/auth/jellyfin", "where Seerr takes Emby accounts")
     eq(bodyObject(ok.last) as? [String: String], ["username": "alex", "password": "pw-secret"], "in the body alone")
     eq(await client.mediaServerType(), 3, "a server set up for Emby")
@@ -257,10 +257,8 @@ private func seerrWithEmbyTests() async {
     let overseerr = FakeTransport { _ in res200(fixtureText("settings-public-overseerr.json")) }
     check(await SeerrClient(transport: overseerr, baseURL: "http://a").mediaServerType() == nil, "Overseerr does not say")
     let refusing = FakeTransport { _ in res(403, #"{"message":"x"}"#) }
-    eq(await SeerrClient(transport: refusing, baseURL: "http://a").signIn(embyUser: "a", password: "b"), .refused, "a refusal")
+    eq(await SeerrClient(transport: refusing, baseURL: "http://a").signIn(user: "a", password: "b"), .refused, "a refusal")
     check(await SeerrClient(transport: refusing, baseURL: "http://a").mediaServerType() == nil, "no answer to go by")
-    let why = [1, 2, 3, 4, nil].map { MediaServerCopy.seerrRefusedEmby(mediaServerType: $0) }
-    check(Set(why).count == 5 && why[2] == "The server did not accept this Emby account.", "each refusal says why")
 }
 
 private func serverWordsTests() {
@@ -269,7 +267,7 @@ private func serverWordsTests() {
     eq([SourceBadge.plex, SourceBadge.partPlex, SourceBadge.both, DetailCopy.getOnServer, MediaServerCopy.search(movies: true), MediaServerCopy.search(movies: false)],
        ["On Plex", "Partly on Plex", "Plex + Playlist", "Get on Plex", "Search Plex Movies", "Search Plex Shows"], "Plex alone reads as it always has")
     eq(MediaServerCopy.nothingHere, "Nothing from Plex is shown here. Check which libraries are chosen in Settings, Media Server.", "and so does an empty library")
-    eq(SourceBadge.card(onServer: true, standIn: true, emby: false), "Plex + Playlist", "a stand-in's badge with Plex alone is as it was")
+    eq(SourceBadge.card(onServer: true, standIn: true, others: false), "Plex + Playlist", "a stand-in's badge with Plex alone is as it was")
     ServerNaming.setUp([.emby], requests: .emby)
     eq([SourceBadge.plex, SourceBadge.both, DetailCopy.sourceBadge(onServer: false, inPlaylist: false), DetailCopy.getOnServer, MediaServerCopy.search(movies: true)],
        ["On Emby", "Emby + Playlist", "Not on Emby yet", "Get on Emby", "Search Emby Movies"], "Emby alone")
@@ -277,8 +275,8 @@ private func serverWordsTests() {
     ServerNaming.setUp([.plex, .emby], requests: nil)
     eq([SourceBadge.plex, SourceBadge.both, DetailCopy.getOnServer, MediaServerCopy.search(movies: true), MediaServerCopy.search(movies: false)],
        ["On Media Server", "Media Server + Playlist", "Request", "Search Movies", "Search TV Shows"], "several servers name none")
-    eq([SourceBadge.card(onServer: true, standIn: true, emby: true), SourceBadge.card(onServer: true, standIn: false, emby: true),
-        SourceBadge.card(onServer: false, standIn: false, emby: true)],
+    eq([SourceBadge.card(onServer: true, standIn: true, others: true), SourceBadge.card(onServer: true, standIn: false, others: true),
+        SourceBadge.card(onServer: false, standIn: false, others: true)],
        ["On Media Server", "Media Server + Playlist", "In Playlist"], "a card for a title only servers have does not claim a playlist copy")
     check(MediaServerCopy.nothingHere.hasPrefix("Nothing from your media servers"), "nor does an empty library")
     ServerNaming.setUp([.plex, .emby], requests: .plex)
@@ -286,7 +284,7 @@ private func serverWordsTests() {
     check(["On Plex", "Emby + Playlist", "On Media Server"].allSatisfy(SourceBadge.namesServer) && !SourceBadge.namesServer("In Playlist"), "which badges are a server's")
 
     for on in [false, true] {
-        let plexOnly = MediaServerCopy.ownAccounts(on: on, emby: false), withEmby = MediaServerCopy.ownAccounts(on: on, emby: true)
+        let plexOnly = MediaServerCopy.ownAccounts(on: on, others: false), withEmby = MediaServerCopy.ownAccounts(on: on, others: true)
         eq(plexOnly.title, "Separate Plex account for each profile", "without Emby the setting names Plex")
         eq(plexOnly.note, on ? "Each profile signs in to Plex on its own, with its own watch history." : "All profiles use the same Plex sign-in.",
            "and so does its note")
@@ -294,21 +292,21 @@ private func serverWordsTests() {
         eq(withEmby.note, on ? "Each profile signs in to your media servers on its own, with its own watch history."
                              : "All profiles use the same media server sign-ins.", "and so does its note")
     }
-    eq(MediaServerCopy.subtitle(plex: true, emby: true, seerr: true), "Plex, Emby and Seerr", "settings row: all")
-    eq(MediaServerCopy.subtitle(plex: false, emby: true, seerr: false), "Emby", "settings row: Emby")
-    eq(MediaServerCopy.subtitle(plex: false, emby: true, seerr: true), "Emby and Seerr", "settings row: Emby and requests")
+    eq(MediaServerCopy.subtitle([.emby, .plex, .jellyfin], seerr: true), "Plex, Emby, Jellyfin and Seerr", "settings row: all")
+    eq(MediaServerCopy.subtitle([.emby], seerr: false), "Emby", "settings row: Emby")
+    eq(MediaServerCopy.subtitle([.emby], seerr: true), "Emby and Seerr", "settings row: Emby and requests")
     eq(ContinueLabels.play(server: "Emby", resuming: true, named: true), "Resume from Emby", "Continue Watching names the server")
     eq(ContinueLabels.fromBeginning(server: "Emby", named: true), "Play from Beginning on Emby", "from the start too")
-    eq(MediaSetupCopy.embyLine("Home"), "Emby: Home", "set up with Emby")
-    eq(MediaSetupRules.candidates(synced: nil, plexConnections: [], dispatcharrURL: nil, embyAddress: "http://192.168.1.20:8096"), ["http://192.168.1.20:5055"], "a request server beside Emby")
-    eq(MediaSetupRules.candidates(synced: nil, plexConnections: [], dispatcharrURL: nil, embyAddress: "https://emby.example.com"), [], "but not away from home")
+    eq(MediaSetupCopy.serverLine(.emby, "Home"), "Emby: Home", "set up with Emby")
+    eq(MediaSetupRules.candidates(synced: nil, plexConnections: [], dispatcharrURL: nil, addresses: ["http://192.168.1.20:8096", "http://192.168.1.21:8096"]), ["http://192.168.1.20:5055", "http://192.168.1.21:5055"], "a request server beside each server")
+    eq(MediaSetupRules.candidates(synced: nil, plexConnections: [], dispatcharrURL: nil, addresses: ["https://emby.example.com"]), [], "but not away from home")
 
-    let server = EmbyServer(id: "s", name: "Home", address: "http://a")
-    let steps: [EmbySignInModel.Step] = [.idle, .choosing, .address, .users(server, []), .password(server, userName: nil), .code("1")]
-    check(Set(steps.compactMap { EmbyCopy.hint($0, signedIn: false) }).count == 6, "each step says what to do")
-    check(EmbyCopy.hint(.idle, signedIn: true) == nil && EmbyCopy.hint(.connectServers([]), signedIn: false) == nil, "or nothing")
-    check(EmbyCopy.user(EmbyServerUser(id: "1", name: "a", hasPassword: true)) == "Password needed" && EmbyCopy.user(EmbyServerUser(id: "1", name: "a", hasPassword: false)) == "No password", "users")
-    check([EmbyCopy.signIn, EmbyCopy.connectSignIn, EmbyCopy.enterAddress].allSatisfy { !$0.isEmpty }, "buttons")
+    let server = UserServer(id: "s", name: "Home", address: "http://a")
+    let steps: [ServerSignInModel.Step] = [.idle, .choosing, .address, .users(server, []), .password(server, userName: nil), .code("1")]
+    check(Set(steps.compactMap { ServerSignInCopy.hint($0, .emby, signedIn: false) }).count == 6, "each step says what to do")
+    check(ServerSignInCopy.hint(.idle, .emby, signedIn: true) == nil && ServerSignInCopy.hint(.connectServers([]), .emby, signedIn: false) == nil, "or nothing")
+    check(ServerSignInCopy.user(ServerUser(id: "1", name: "a", hasPassword: true)) == "Password needed" && ServerSignInCopy.user(ServerUser(id: "1", name: "a", hasPassword: false)) == "No password", "users")
+    check([ServerSignInCopy.signIn(.emby), EmbyCopy.connectSignIn, ServerSignInCopy.enterAddress].allSatisfy { !$0.isEmpty }, "buttons")
 
     eq(LibraryChoice.toggled("a", on: false, chosen: nil, all: ["a", "b"]), ["b"], "one library off")
     check(LibraryChoice.toggled("a", on: true, chosen: ["b"], all: ["a", "b"]) == nil, "all on is stored as all")
@@ -316,26 +314,39 @@ private func serverWordsTests() {
 
 private func embyConfigTests() {
     let old = try? JSONDecoder().decode(MediaServerConfig.self, from: Data(#"{"plexServerId":"p","seerrURL":"https://r"}"#.utf8))
-    check(old?.embyConnected == false && old?.embyChangedAt == 0 && old?.seerrViaEmby == false && old?.plexServerId == "p", "a setup from before Emby reads as it was")
+    check(old.map { $0[.emby] == ServerAccount() && $0[.jellyfin] == ServerAccount() && !$0.seerrVia(.emby) && $0.seerrViaPlex } == true && old?.plexServerId == "p", "a setup from before Emby reads as it was")
     var c = MediaServerConfig()
     c.plexServerId = "p"
     c.plexChangedAt = 5
-    c.embyServerId = "e"
-    c.embyServerName = "Home"
-    check(!c.embyConnected, "a server without a user is no sign-in")
-    c.embyUserId = "u"
-    c.embyLibraries = ["1"]
-    c.embyChangedAt = 7
+    c[.emby].serverId = "e"
+    c[.emby].serverName = "Home"
+    check(!c[.emby].connected, "a server without a user is no sign-in")
+    c[.emby].userId = "u"
+    c[.emby].libraries = ["1"]
+    c[.emby].changedAt = 7
     c.seerrURL = "https://r"
     c.seerrKind = "Emby"
     let back = (try? JSONEncoder().encode(c)).flatMap { try? JSONDecoder().decode(MediaServerConfig.self, from: $0) }
-    check(back == c && c.embyConnected && c.seerrViaEmby, "it is stored whole")
+    check(back == c && c[.emby].connected && c.seerrVia(.emby) && !c.seerrVia(.jellyfin) && !c.seerrViaPlex, "it is stored whole")
+    // Under the names an app from before Jellyfin wrote them, so its setup is found and it finds ours.
+    let flat = (try? JSONEncoder().encode(c)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+    eq(Set(flat.keys.filter { $0.hasPrefix("emby") }), ["embyServerId", "embyServerName", "embyUserId", "embyLibraries", "embyChangedAt"], "Emby's stored names")
+    check(!flat.keys.contains { $0.hasPrefix("jellyfin") }, "nothing of a server never signed in to")
+    let before = #"{"plexServerId":"p","embyServerId":"e","embyServerName":"Home","embyUserId":"u","embyUserName":"alex","embyLibraries":["1"],"embyChangedAt":7,"notifyReady":false}"#
+    let read = try? JSONDecoder().decode(MediaServerConfig.self, from: Data(before.utf8))
+    check(read?[.emby] == ServerAccount(serverId: "e", serverName: "Home", userId: "u", userName: "alex", libraries: ["1"], changedAt: 7) && read?.notifyReady == false,
+          "an Emby sign-in from before Jellyfin is kept")
+    var both = c
+    both[.jellyfin] = ServerAccount(serverId: "j", serverName: "Den", userId: "ju", userName: "sam", libraries: nil, changedAt: 8)
+    check((try? JSONEncoder().encode(both)).flatMap { try? JSONDecoder().decode(MediaServerConfig.self, from: $0) } == both, "two of them are stored whole")
+    eq([MediaServerSecretKey.token(.emby), MediaServerSecretKey.address(.emby), MediaServerSecretKey.token(.jellyfin)],
+       ["mediaserver.emby.token", "mediaserver.emby.address", "mediaserver.jellyfin.token"], "Keychain names never change")
     var noPlex = c
     noPlex.clearPlex()
-    check(noPlex.plexServerId == nil && noPlex.plexChangedAt == 0 && noPlex.embyConnected && noPlex.seerrURL != nil, "signing out of Plex leaves Emby")
+    check(noPlex.plexServerId == nil && noPlex.plexChangedAt == 0 && noPlex[.emby].connected && noPlex.seerrURL != nil, "signing out of Plex leaves Emby")
     var noEmby = c
-    noEmby.clearEmby()
-    check(!noEmby.embyConnected && noEmby.embyLibraries == nil && noEmby.embyChangedAt == 0 && noEmby.plexServerId == "p", "and the other way round")
+    noEmby[.emby] = ServerAccount()
+    check(!noEmby[.emby].connected && noEmby[.emby].changedAt == 0 && noEmby.plexServerId == "p", "and the other way round")
 
     let suite = "aerio-emby-\(UUID().uuidString)"
     let store = UserDefaults(suiteName: suite)!
@@ -347,8 +358,11 @@ private func embyConfigTests() {
     eq(MediaSharedStore.accountsSignature(store), "", "nor with Plex alone")
     store.set(try? JSONEncoder().encode(c), forKey: MediaSharedStore.configKey)
     eq(MediaSharedStore.accountsSignature(store), "\(MediaSharedStore.configKey)=7", "an Emby sign-in is")
+    store.set(try? JSONEncoder().encode(both), forKey: MediaSharedStore.configKey)
+    eq(MediaSharedStore.accountsSignature(store), "\(MediaSharedStore.configKey)=7,jellyfin \(MediaSharedStore.configKey)=8", "and a Jellyfin one, Emby's as it was")
     let doc = MediaSharedStore.current(store)
-    check(SharedSetup.embyOf(doc)?.serverId == "e" && SharedSetup.embyOf(doc)?.libraries == ["1"], "the household hears of the Emby server")
+    check(SharedSetup.serverOf(doc, .jellyfin)?.serverName == "Den" && SharedSetup.serverOf(doc, .jellyfin)?.libraries == nil, "the household hears of each server")
+    check(SharedSetup.serverOf(doc, .emby)?.serverId == "e" && SharedSetup.serverOf(doc, .emby)?.libraries == ["1"], "the household hears of the Emby server")
     eq(SharedSetup.seerrKind(doc), "Emby", "and what the request server signs in with")
 }
 

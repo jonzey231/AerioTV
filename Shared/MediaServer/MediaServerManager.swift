@@ -54,7 +54,7 @@ final class MediaServerManager: ObservableObject {
     /// Titles on the account's Plex watchlist; empty when this profile is not signed in.
     @Published private(set) var plexWatch: [PlexWatch] = []
     private var plexWatchLoaded = false
-    /// Favorites on the other servers signed in to (Emby), which stand for their watchlists.
+    /// Favorites on the other servers signed in to, which stand for their watchlists.
     @Published private(set) var serverWatch: [PlexWatch] = []
     private lazy var serverWatchlist = ServerWatchlist(ServerWatchlist.Host(
         tags: { [weak self] in self?.setUpTags ?? [] },
@@ -83,7 +83,7 @@ final class MediaServerManager: ObservableObject {
 
     private let defaults = UserDefaults.standard
     let transport: MediaTransport
-    private let reach = SeerrReach()
+    private let seerrReach = SeerrReach()
     private var signInTask: Task<Void, Never>?
     private var dismissedKeys = Set<String>()
     private var hidden: [String: Int64] = [:]
@@ -101,13 +101,15 @@ final class MediaServerManager: ObservableObject {
         serverIds: { [weak self] in self?.reportIds ?? [:] },
         nowMs: { Int64(Date().timeIntervalSince1970 * 1000) },
         save: { [weak self] in self?.savePending($0) }))
-    /// The Emby token and address, once read from the Keychain.
-    private var embySecrets: (token: String, address: String)?
-    /// Emby has answered at its address and is the server signed in to.
-    @Published private(set) var embyReached = false
-    private var embyProbe: Task<Bool, Never>?
-    /// What is being played on Emby, kept across the sessions that report it.
-    private var embyPlays = EmbyPlays()
+    /// The token and address of each server with its own users, once read from the Keychain.
+    private var secrets: [ServerKind: (token: String, address: String)] = [:]
+    /// The ones that have answered at their address and are the server signed in to.
+    @Published private(set) var reached: Set<ServerKind> = []
+    private var probes: [ServerKind: Task<Bool, Never>] = [:]
+    /// What is being played on each, kept across the sessions that report it.
+    private var plays: [ServerKind: ServerPlays] = [:]
+    /// The server a request server said it uses, when it refused the sign-in tried.
+    @Published private var seerrAsked: ServerKind?
     private var requestNames: [String: RequestedTitle] = [:]
     private var requestsCheckedAt: Date?
     /// "movie:123" to when a server last saw it watched, in ms. Presence means the title is on the server.
@@ -179,11 +181,11 @@ final class MediaServerManager: ObservableObject {
     /// Gives every profile the sign-in in use now.
     func applyToAllProfiles() {
         guard perProfile, let pid = DsyncLocal.activeDispatcharrPlaylist()?.id.uuidString else { return }
-        let secrets = [MediaServerSecretKey.plexAccount, MediaServerSecretKey.plexServer, MediaServerSecretKey.seerrSession,
-                       MediaServerSecretKey.embyToken, MediaServerSecretKey.embyAddress]
+        let secrets = [MediaServerSecretKey.plexAccount, MediaServerSecretKey.plexServer, MediaServerSecretKey.seerrSession]
+            + ServerKind.userKinds.flatMap { [MediaServerSecretKey.token($0), MediaServerSecretKey.address($0)] }
         var copy = config
         if plexSignedIn || copy.plexChangedAt > 0 { copy.plexChangedAt = now() }
-        if copy.embyConnected || copy.embyChangedAt > 0 { copy.embyChangedAt = now() }
+        for kind in ServerKind.userKinds where copy[kind].connected || copy[kind].changedAt > 0 { copy[kind].changedAt = now() }
         let data = try? JSONEncoder().encode(copy)
         let suffixes = ProfileManager.shared.profiles(pid).map {
             MediaScope.suffix(perProfile: true, token: $0.isDefault ? "" : $0.id)
@@ -210,17 +212,15 @@ final class MediaServerManager: ObservableObject {
         dismissedKeys = Set(readyBoard.dismissed)
         seerrSession = KeychainHelper.load(key: scoped(MediaServerSecretKey.seerrSession))
         seerrSignedIn = seerrSession != nil
-        forgetEmbyConnection()
+        ServerKind.userKinds.forEach { forgetConnection($0) }
+        seerrAsked = nil
         updateNaming()
     }
 
     /// The names the app uses for what is set up now.
     private func updateNaming() {
-        var kinds: [ServerKind] = []
-        if embyConnected { kinds.append(.emby) }
-        if plexConnected { kinds.append(.plex) }
         let requests: ServerKind? = config.seerrConnected ? (config.seerrKind.flatMap { ServerKind(rawValue: $0) } ?? .plex) : nil
-        ServerNaming.setUp(kinds, requests: requests)
+        ServerNaming.setUp(Array(connectedKinds), requests: requests)
     }
 
     private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -243,12 +243,28 @@ final class MediaServerManager: ObservableObject {
     // MARK: Derived
 
     var plexConnected: Bool { config.plexConnected && plexServerToken != nil }
-    var embyConnected: Bool { embySignIn() != nil }
-    private var embyTag: String? { config.embyServerId.map { EmbyTag.of($0) } }
+    /// Whether the server of this kind is set up and signed in to.
+    func connected(_ kind: ServerKind) -> Bool { kind == .plex ? plexConnected : signIn(kind) != nil }
+    var connectedKinds: Set<ServerKind> { Set(ServerKind.allCases.filter { connected($0) }) }
+    /// A server other than Plex is, so wording must not name Plex alone.
+    var othersConnected: Bool { ServerKind.userKinds.contains { connected($0) } }
+    private func tag(_ kind: ServerKind) -> String? {
+        kind == .plex ? ServerRef.plexTag : config[kind].serverId.map { kind.tag($0) }
+    }
     /// The request server needs the account it was signed in to with.
-    var seerrConnected: Bool { config.seerrConnected && (config.seerrViaEmby ? embyConnected : plexAccountToken != nil) }
-    /// A request server would be signed in to with the Emby account: there is no Plex one.
-    var seerrAsksForEmby: Bool { plexAccountToken == nil && embyConnected }
+    var seerrConnected: Bool {
+        guard config.seerrConnected else { return false }
+        return config.seerrViaPlex ? plexAccountToken != nil : ServerKind.userKinds.contains { config.seerrVia($0) && connected($0) }
+    }
+    /// The server whose password a request server's sign-in takes here; nil when Plex signs in.
+    var seerrPasswordKind: ServerKind? {
+        var signedIn = connectedKinds
+        if plexSignedIn { signedIn.insert(.plex) }
+        let via: ServerKind? = config.seerrConnected ? (config.seerrKind.flatMap { ServerKind(rawValue: $0) } ?? .plex) : nil
+        return SeerrConnector.passwordKind(via: via, asked: seerrAsked, signedIn: signedIn)
+    }
+    /// Connected here or by another device, but its sign-in has to be made again with a password.
+    var seerrNeedsPassword: Bool { config.seerrConnected && !config.seerrViaPlex && !seerrSignedIn }
     /// With neither connected the tabs and rows this feature adds stay hidden. The request server
     /// counts only for a profile that may use it: a Kids profile with only a request server gets
     /// no views (Android parity).
@@ -257,10 +273,7 @@ final class MediaServerManager: ObservableObject {
     var serverConnected: Bool { !setUpTags.isEmpty }
     /// The `ServerRef` tags of the servers set up, in the order they are offered.
     var setUpTags: [String] {
-        var tags: [String] = []
-        if let embyTag, embyConnected { tags.append(embyTag) }
-        if plexConnected { tags.append(ServerRef.plexTag) }
-        return tags
+        connectedKinds.sorted { $0.label < $1.label }.compactMap { tag($0) }
     }
     /// The id each server's held reports are filed under.
     private var reportIds: [String: String] {
@@ -304,7 +317,7 @@ final class MediaServerManager: ObservableObject {
 
     // MARK: Watchlists
 
-    /// Reads the watchlists the servers' accounts hold: Plex's, and Emby's favorites.
+    /// Reads the watchlists the servers' accounts hold: Plex's, and the others' favorites.
     func refreshWatchlists() async {
         async let favorites: Void = serverWatchlist.refresh()
         await refreshPlexWatchlist()
@@ -314,7 +327,7 @@ final class MediaServerManager: ObservableObject {
     /// Puts a title on (or takes it off) the watchlist of every server account signed in here.
     func setWatchlisted(_ on: Bool, title: String, year: Int?, isMovie: Bool, tmdbId: String? = nil) async {
         async let plex: Void = setPlexWatchlisted(on, title: title, year: year, isMovie: isMovie)
-        if embyConnected, let copy = plexCopy(isMovie: isMovie, title: VODDisplayItem.strippingTrailingYears(title), year: year, tmdbId: tmdbId) {
+        if othersConnected, let copy = plexCopy(isMovie: isMovie, title: VODDisplayItem.strippingTrailingYears(title), year: year, tmdbId: tmdbId) {
             await serverWatchlist.set(copies(of: copy).map(\.ratingKey), on: on)
         }
         await plex
@@ -365,7 +378,7 @@ final class MediaServerManager: ObservableObject {
         }
         let held = Set(onServers.compactMap(\.tmdbId))
         // Only once every account has answered: a list not fetched yet must not look like an emptied one.
-        let known = embyConnected ? serverWatchlist.known && (plexWatchLoaded || !plexSignedIn) : plexWatchLoaded
+        let known = othersConnected ? serverWatchlist.known && (plexWatchLoaded || !plexSignedIn) : plexWatchLoaded
         if known {
             for a in mine where !held.contains(a.tmdb) {
                 WatchlistManager.remove(vodID: a.vodID, serverID: a.serverID, alsoPlex: false)
@@ -508,123 +521,134 @@ final class MediaServerManager: ObservableObject {
         serversToPick = servers
     }
 
-    // MARK: Emby sign-in
+    // MARK: Servers with their own users (Emby, Jellyfin)
 
-    var embyClient: EmbyClient { EmbyClient(transport: transport, deviceId: clientId, version: Self.version) }
+    private var embyClient: EmbyClient { EmbyClient(transport: transport, deviceId: clientId, version: Self.version) }
+    private var jellyfinClient: JellyfinClient { JellyfinClient(transport: transport, deviceId: clientId, version: Self.version) }
 
-    /// The steps of an Emby sign-in, for a screen that offers one.
-    func embySignInModel() -> EmbySignInModel {
-        EmbySignInModel(EmbySignInModel.Host(
+    /// The steps of a sign-in, for a screen that offers one.
+    func signInModel(_ kind: ServerKind) -> ServerSignInModel {
+        let keep: @MainActor (UserServer, UserSignIn) -> Void = { [unowned self] server, signIn in self.signedIn(kind, server, signIn) }
+        let pause: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(ServerSignInModel.pollSeconds)) }
+        if kind == .jellyfin {
+            return JellyfinSignInModel(JellyfinSignInModel.Host(client: { [unowned self] in self.jellyfinClient }, signedIn: keep, pause: pause))
+        }
+        return EmbySignInModel(EmbySignInModel.Host(
             client: { [unowned self] in self.embyClient },
             connect: { [unowned self] in EmbyConnect(transport: self.transport, deviceId: self.clientId, version: Self.version) },
-            signedIn: { [unowned self] server, signIn in self.signedInToEmby(server, signIn) },
-            pause: { try? await Task.sleep(for: .seconds(EmbySignInModel.pollSeconds)) }))
+            signedIn: keep, pause: pause))
     }
 
-    /// The Emby token and address, kept in the Keychain. Read again until found: the Keychain can
-    /// be locked when the app starts in the background.
-    private func embySignIn() -> (token: String, address: String)? {
-        guard config.embyConnected else { return nil }
-        if let embySecrets { return embySecrets }
-        guard let token = KeychainHelper.load(key: scoped(MediaServerSecretKey.embyToken)),
-              let address = KeychainHelper.load(key: scoped(MediaServerSecretKey.embyAddress)) else { return nil }
-        embySecrets = (token, address)
-        return embySecrets
+    /// The token and address, kept in the Keychain. Read again until found: the Keychain can be
+    /// locked when the app starts in the background.
+    private func signIn(_ kind: ServerKind) -> (token: String, address: String)? {
+        guard config[kind].connected else { return nil }
+        if let kept = secrets[kind] { return kept }
+        guard let token = KeychainHelper.load(key: scoped(MediaServerSecretKey.token(kind))),
+              let address = KeychainHelper.load(key: scoped(MediaServerSecretKey.address(kind))) else { return nil }
+        secrets[kind] = (token, address)
+        return (token, address)
     }
 
-    var embyRoute: ServerRoute? { embySignIn().map { EmbyPlayback.route($0.address) } }
-    /// For finding a request server beside it.
-    var embyAddress: String? { embySignIn()?.address }
+    func route(_ kind: ServerKind) -> ServerRoute? { signIn(kind).map { ServerPlayback.route($0.address) } }
+    /// Where the servers signed in to are, for finding a request server beside one.
+    var userServerAddresses: [String] { ServerKind.userKinds.compactMap { signIn($0)?.address } }
 
-    private func signedInToEmby(_ server: EmbyServer, _ signIn: EmbySignIn) {
+    private func signedIn(_ kind: ServerKind, _ server: UserServer, _ signIn: UserSignIn) {
         message = nil
-        adoptEmby(server, signIn, libraries: nil, stamp: now())
-        recordEmby()
+        adopt(kind, server, signIn, libraries: nil, stamp: now())
+        recordServer(kind)
         Task {
             // What other devices shared that waited for this sign-in.
-            await applyWaitingSetup(.emby)
+            await applyWaitingSetup(kind)
             await reloadLibrary(changed: true)
         }
     }
 
-    /// Keeps an Emby sign-in. Makes no request: the server is asked when a screen next needs it.
-    private func adoptEmby(_ server: EmbyServer, _ signIn: EmbySignIn, libraries: [String]?, stamp: Int64) {
-        let before = embyTag
-        _ = KeychainHelper.save(signIn.token, for: scoped(MediaServerSecretKey.embyToken))
-        _ = KeychainHelper.save(server.address, for: scoped(MediaServerSecretKey.embyAddress))
-        forgetEmbyConnection()
-        embySecrets = (signIn.token, server.address)
+    /// Keeps a sign-in. Makes no request: the server is asked when a screen next needs it.
+    private func adopt(_ kind: ServerKind, _ server: UserServer, _ signIn: UserSignIn, libraries: [String]?, stamp: Int64) {
+        let before = self.tag(kind)
+        _ = KeychainHelper.save(signIn.token, for: scoped(MediaServerSecretKey.token(kind)))
+        _ = KeychainHelper.save(server.address, for: scoped(MediaServerSecretKey.address(kind)))
+        forgetConnection(kind)
+        secrets[kind] = (signIn.token, server.address)
         update {
-            $0.embyServerId = signIn.serverId
-            $0.embyServerName = server.name
-            $0.embyUserId = signIn.userId
-            $0.embyUserName = signIn.userName
-            $0.embyLibraries = libraries
-            $0.embyChangedAt = stamp
+            $0[kind] = ServerAccount(serverId: signIn.serverId, serverName: server.name, userId: signIn.userId,
+                                     userName: signIn.userName, libraries: libraries, changedAt: stamp)
         }
-        for tag in Set([before, embyTag].compactMap { $0 }) { forgetTitles(of: tag) }
+        for tag in Set([before, self.tag(kind)].compactMap { $0 }) { forgetTitles(of: tag) }
         libraryReadAt = .distantPast
     }
 
-    private func forgetEmbyConnection() {
-        embySecrets = nil
-        embyReached = false
-        embyProbe = nil
-        embyPlays = EmbyPlays()
+    private func forgetConnection(_ kind: ServerKind) {
+        secrets[kind] = nil
+        reached.remove(kind)
+        probes[kind] = nil
+        plays[kind] = ServerPlays()
         serverWatchlist.reset()
     }
 
-    func signOutEmby() { signOutEmby(stamp: now(), record: true) }
+    func signOut(_ kind: ServerKind) { signOut(kind, stamp: now(), record: true) }
 
-    private func signOutEmby(stamp: Int64, record: Bool) {
-        // The request server signed in to with the Emby account goes too.
-        let viaEmby = config.seerrViaEmby
-        if viaEmby { disconnectSeerr(record: false) }
-        let tag = embyTag
-        _ = KeychainHelper.delete(scoped(MediaServerSecretKey.embyToken))
-        _ = KeychainHelper.delete(scoped(MediaServerSecretKey.embyAddress))
-        forgetEmbyConnection()
-        update {
-            $0.clearEmby()
-            $0.embyChangedAt = stamp
-        }
+    private func signOut(_ kind: ServerKind, stamp: Int64, record: Bool) {
+        // The request server signed in to with this account goes too. The server itself is not told:
+        // Jellyfin would end the copies of the sign-in on other devices and profiles.
+        let takesSeerr = config.seerrVia(kind)
+        if takesSeerr { disconnectSeerr(record: false) }
+        let tag = self.tag(kind)
+        _ = KeychainHelper.delete(scoped(MediaServerSecretKey.token(kind)))
+        _ = KeychainHelper.delete(scoped(MediaServerSecretKey.address(kind)))
+        forgetConnection(kind)
+        update { $0[kind] = ServerAccount(changedAt: stamp) }
         if let tag { forgetTitles(of: tag) }
-        if record { recordRemoved(viaEmby ? [SharedSetup.emby, SharedSetup.seerr] : [SharedSetup.emby]) }
+        if record { recordRemoved(takesSeerr ? [SharedSetup.part(kind), SharedSetup.seerr] : [SharedSetup.part(kind)]) }
     }
 
-    func setEmbyLibraries(_ keys: [String]?) {
+    func setLibraries(_ keys: [String]?, of kind: ServerKind) {
         let stamp = now()
-        update { $0.embyLibraries = keys; $0.embyChangedAt = stamp }
-        recordEmby()
+        update { $0[kind].libraries = keys; $0[kind].changedAt = stamp }
+        recordServer(kind)
         Task { await reloadLibrary(changed: true) }
     }
 
-    var embyLibraryChoices: [ServerLibrary] { embyTag.flatMap { serverLibraries[$0] } ?? [] }
+    func libraryChoices(_ kind: ServerKind) -> [ServerLibrary] { tag(kind).flatMap { serverLibraries[$0] } ?? [] }
 
-    /// Asks Emby again whether it is there, for when the network changed.
-    func reconnectEmby() async {
-        embyReached = false
+    /// Asks the server again whether it is there, for when the network changed.
+    func reconnect(_ kind: ServerKind) async {
+        reached.remove(kind)
         message = nil
         await reloadLibrary(changed: true)
-        if embyConnected, !embyReached { message = EmbyCopy.unreachable(config.embyServerName ?? "Emby") }
+        if connected(kind), !reached.contains(kind) { message = ServerSignInCopy.unreachable(config[kind].serverName ?? kind.label) }
     }
 
-    /// Whether Emby is at its address, asked once: something else may answer there by now, and it
-    /// must not be sent the token.
-    private func reachEmby() async -> Bool {
-        if embyReached { return true }
-        guard let address = embySignIn()?.address, let id = config.embyServerId else { return false }
-        let client = embyClient
-        let probe = embyProbe ?? Task { await client.serverInfo(address)?.id.lowercased() == id.lowercased() }
-        embyProbe = probe
+    /// Whether the server is at its address, asked once: something else may answer there by now,
+    /// and it must not be sent the token.
+    private func reach(_ kind: ServerKind) async -> Bool {
+        if reached.contains(kind) { return true }
+        guard let address = signIn(kind)?.address, let id = config[kind].serverId else { return false }
+        let client: any UserServerClient = kind == .jellyfin ? jellyfinClient : embyClient
+        let probe = probes[kind] ?? Task { await client.serverInfo(address)?.id.lowercased() == id.lowercased() }
+        probes[kind] = probe
         let there = await probe.value
         // Someone else waiting for the same answer took it first.
-        if embyReached { return true }
+        if reached.contains(kind) { return true }
         // Another sign-in or profile took over while it answered.
-        guard embyProbe == probe else { return false }
-        embyProbe = nil
-        embyReached = there
+        guard probes[kind] == probe else { return false }
+        probes[kind] = nil
+        if there { reached.insert(kind) }
         return there
+    }
+
+    private func userSession(_ kind: ServerKind, tag: String) -> (any MediaServerSession)? {
+        guard reached.contains(kind), let signIn = self.signIn(kind), let user = config[kind].userId else { return nil }
+        let route = ServerPlayback.route(signIn.address), playing = plays[kind] ?? ServerPlays()
+        plays[kind] = playing
+        if kind == .jellyfin {
+            return JellyfinMediaSession(client: jellyfinClient, baseURL: JellyfinClient.base(signIn.address), token: signIn.token,
+                                        userId: user, serverId: tag, libraryKeys: config[kind].libraries, route: route, plays: playing)
+        }
+        return EmbyMediaSession(client: embyClient, baseURL: EmbyClient.base(signIn.address), token: signIn.token,
+                                userId: user, serverId: tag, libraryKeys: config[kind].libraries, route: route, plays: playing)
     }
 
     /// Drops what is shown from one server: it was signed out of, or another one took its place.
@@ -828,13 +852,11 @@ final class MediaServerManager: ObservableObject {
     /// been reached yet.
     func currentSession(for key: String) -> TaggedSession? { currentSession(tag: ServerRef.tag(of: key)) }
 
+    /// The kind of the server signed in to under this tag; nil for Plex's, or one no longer set up.
+    private func userKind(_ tag: String) -> ServerKind? { ServerKind.userKinds.first { self.tag($0) == tag } }
+
     func currentSession(tag: String) -> TaggedSession? {
-        if tag == embyTag {
-            guard embyReached, let signIn = embySignIn(), let user = config.embyUserId else { return nil }
-            return TaggedSession(EmbyMediaSession(client: embyClient, baseURL: EmbyClient.base(signIn.address), token: signIn.token,
-                                                  userId: user, serverId: tag, libraryKeys: config.embyLibraries,
-                                                  route: EmbyPlayback.route(signIn.address), plays: embyPlays))
-        }
+        if let kind = userKind(tag) { return userSession(kind, tag: tag).map { TaggedSession($0) } }
         guard tag == ServerRef.plexTag, let link, let token = plexServerToken, let serverId = config.plexServerId else { return nil }
         return TaggedSession(PlexMediaSession(client: plexClient, link: link, token: token, serverId: serverId,
                                               libraryKeys: config.plexLibraries))
@@ -844,7 +866,7 @@ final class MediaServerManager: ObservableObject {
     func session(for key: String) async -> TaggedSession? { await session(tag: ServerRef.tag(of: key)) }
 
     func session(tag: String) async -> TaggedSession? {
-        if tag == embyTag { return await reachEmby() ? currentSession(tag: tag) : nil }
+        if let kind = userKind(tag) { return await reach(kind) ? currentSession(tag: tag) : nil }
         guard tag == ServerRef.plexTag, await ensureLink() != nil else { return nil }
         return currentSession(tag: tag)
     }
@@ -974,19 +996,16 @@ final class MediaServerManager: ObservableObject {
 
     // MARK: Seerr
 
-    /// Connects the request server. It signs in with the Plex account, or with the Emby one when
-    /// `embyPassword` is given, which is sent once and never kept.
-    func connectSeerr(address: String, home: String, embyPassword: String? = nil) async {
+    private var seerrConnector: SeerrConnector {
+        var names: [ServerKind: String] = [:]
+        for kind in ServerKind.userKinds where connected(kind) { names[kind] = config[kind].userName ?? "" }
+        return SeerrConnector(transport: transport, plexToken: plexAccountToken, userNames: names)
+    }
+
+    /// Connects the request server, signing in with the account of the `kind` of server signed in
+    /// to here. A `password`, which every kind but Plex takes, is sent once and never kept.
+    func connectSeerr(address: String, home: String, with kind: ServerKind = .plex, password: String = "") async {
         message = nil
-        let signIn: @Sendable (SeerrClient) async -> SeerrSignIn
-        if let embyPassword {
-            guard embyConnected, let name = config.embyUserName, !name.isEmpty else { message = "Sign in to Emby first."; return }
-            signIn = { await $0.signIn(embyUser: name, password: embyPassword) }
-        } else {
-            guard let plexToken = plexAccountToken else { message = "Sign in to Plex first."; return }
-            signIn = { await $0.signIn(plexToken: plexToken) }
-        }
-        let kind: ServerKind = embyPassword == nil ? .plex : .emby
         let profile = scope
         var homeURL: String?
         let typedHome = home.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1003,41 +1022,29 @@ final class MediaServerManager: ObservableObject {
         case .invalid: message = "That is not a valid address."; return
         }
         // The home address answers first when it can; the main one is the fallback.
-        var result: SeerrSignIn = .unreachable
-        for candidate in [homeURL, baseURL].compactMap({ $0 }) {
-            let client = SeerrClient(transport: transport, baseURL: candidate)
-            result = await signIn(client)
-            if case .ok = result { break }
-            // Say why a server of the wrong kind refused, rather than blaming the account.
-            if kind == .emby, result == .refused {
-                message = MediaServerCopy.seerrRefusedEmby(mediaServerType: await client.mediaServerType())
-                return
-            }
-        }
+        let result = await seerrConnector.connect(kind, password: password, urls: [homeURL, baseURL].compactMap { $0 })
         // Another profile took over while the request server answered.
         guard scope == profile else { return }
         switch result {
-        case .ok(let session):
+        case .failed(let why, let needs):
+            message = why
+            if let needs { seerrAsked = needs }
+        case .connected(let session, let kind):
             keepSeerrSession(session)
+            seerrAsked = nil
             let stamp = now()
             update {
                 $0.seerrURL = baseURL
                 $0.seerrHomeURL = homeURL
                 $0.seerrKind = kind.label
                 $0.seerrChangedAt = stamp
-                // The session travels with the Emby sign-in.
-                if kind == .emby { $0.embyChangedAt = stamp }
+                // The session travels with that server's sign-in.
+                if kind != .plex { $0[kind].changedAt = stamp }
             }
-            reach.answered()
+            seerrReach.answered()
             recordSeerr()
             if config.notifyReady { Task { await MediaRequestBackground.requestPermission() } }
             await refreshDiscover()
-        case .refused:
-            message = "The request server did not accept this Plex account."
-        case .blocked:
-            message = "A protection page in front of the server answered instead of it. Allow this device or try the home network address."
-        case .unreachable:
-            message = "Could not reach the request server."
         }
     }
 
@@ -1053,40 +1060,34 @@ final class MediaServerManager: ObservableObject {
         seerrSignedIn = false
     }
 
-    /// Signs in again with Emby on the request server already connected, when its sign-in has ended.
-    func renewSeerr(embyPassword: String) async {
+    /// Signs in again on the request server already connected, when its sign-in has ended.
+    func renewSeerr(password: String) async {
         message = nil
-        guard config.seerrViaEmby, let main = config.seerrURL else { return }
-        guard let name = config.embyUserName, !name.isEmpty else { message = "Sign in to Emby first."; return }
+        guard let kind = ServerKind.userKinds.first(where: { config.seerrVia($0) }), let main = config.seerrURL else { return }
         let profile = scope
-        var result: SeerrSignIn = .unreachable
-        for url in [config.seerrHomeURL, main].compactMap({ $0 }) where result == .unreachable {
-            result = await SeerrClient(transport: transport, baseURL: url).signIn(embyUser: name, password: embyPassword)
-        }
+        let result = await seerrConnector.renew(kind, password: password, urls: [config.seerrHomeURL, main].compactMap { $0 })
         guard scope == profile else { return }
         switch result {
-        case .ok(let session):
+        case .failed(let why, _): message = why
+        case .connected(let session, _):
             keepSeerrSession(session)
             let stamp = now()
-            update { $0.embyChangedAt = stamp }
+            update { $0[kind].changedAt = stamp }
             await refreshDiscover()
-        case .refused: message = MediaServerCopy.seerrRefusedEmby(mediaServerType: 3)
-        case .blocked: message = "A protection page in front of the server answered instead of it. Allow this device or try the home network address."
-        case .unreachable: message = "Could not reach the request server."
         }
     }
 
-    /// Keeps a request server another device signed in to with Emby, with no session yet: the Emby
-    /// sign-in may bring one, else settings asks for the Emby password. Makes no request.
-    private func adoptSeerrViaEmby(_ url: String) {
+    /// Keeps a request server another device signed in to with `kind`, with no session yet: that
+    /// server's sign-in may bring one, else settings asks for its password. Makes no request.
+    private func adoptSeerr(_ url: String, _ kind: ServerKind) {
         dropSeerrSession()
         let stamp = now()
-        update { $0.seerrURL = url; $0.seerrKind = ServerKind.emby.label; $0.seerrChangedAt = stamp }
+        update { $0.seerrURL = url; $0.seerrKind = kind.label; $0.seerrChangedAt = stamp }
     }
 
-    /// Fills in the request server's session when it is the Emby-signed one and has none here.
-    private func takeSeerrSession(_ account: SharedSetup.EmbyAccount) {
-        guard let session = account.seerrSession, config.seerrViaEmby, seerrSession == nil else { return }
+    /// Fills in the request server's session when it was signed in to with `kind` and has none here.
+    private func takeSeerrSession(_ account: SharedSetup.UserAccount, _ kind: ServerKind) {
+        guard let session = account.seerrSession, config.seerrVia(kind), seerrSession == nil else { return }
         keepSeerrSession(session)
     }
 
@@ -1095,6 +1096,7 @@ final class MediaServerManager: ObservableObject {
         seerrSession = nil
         seerrSignedIn = false
         let stamp = now()
+        seerrAsked = nil
         update { $0.seerrURL = nil; $0.seerrHomeURL = nil; $0.seerrKind = nil; $0.seerrChangedAt = stamp }
         discoverMovies = []
         discoverShows = []
@@ -1110,19 +1112,19 @@ final class MediaServerManager: ObservableObject {
     /// signed-out answer signs in again once.
     func seerr<T: Sendable>(_ call: @Sendable @escaping (SeerrClient, String) async -> T?) async -> T? {
         guard seerrConnected, let main = config.seerrURL else { return nil }
-        let home: String? = config.seerrHomeURL.flatMap { reach.worthTrying() ? $0 : nil }
+        let home: String? = config.seerrHomeURL.flatMap { seerrReach.worthTrying() ? $0 : nil }
         let urls = [home, main].compactMap { $0 }
         for (i, url) in urls.enumerated() {
             let client = SeerrClient(transport: transport, baseURL: url)
             if i == 0 && home != nil {
-                guard await client.reachable() else { reach.silent(); continue }
-                reach.answered()
+                guard await client.reachable() else { seerrReach.silent(); continue }
+                seerrReach.answered()
             }
             guard let session = await sessionFor(client) else { continue }
             if let result = await call(client, session) { return result }
             if await client.signedOut(session: session) {
-                // Emby's password is never kept, so settings asks for it again.
-                if config.seerrViaEmby { dropSeerrSession(); return nil }
+                // A password is never kept, so settings asks for it again.
+                if !config.seerrViaPlex { dropSeerrSession(); return nil }
                 seerrSession = nil
                 if let fresh = await sessionFor(client), let result = await call(client, fresh) { return result }
             }
@@ -1368,11 +1370,11 @@ final class MediaServerManager: ObservableObject {
         MediaSharedStore.record(part: SharedSetup.seerrSignIn, value: SharedSetup.seerrSignInEntry(kind: kind, changedAt: stamp))
     }
 
-    private func recordEmby() {
-        guard !applyingShared, scope.isEmpty, let id = config.embyServerId else { return }
-        let value = SharedSetup.Plex(serverId: id, serverName: config.embyServerName ?? "",
-                                     libraries: config.embyLibraries.map { Set($0) })
-        MediaSharedStore.record(part: SharedSetup.emby, value: SharedSetup.embyEntry(value, changedAt: now()))
+    private func recordServer(_ kind: ServerKind) {
+        guard !applyingShared, scope.isEmpty, let id = config[kind].serverId else { return }
+        let value = SharedSetup.Plex(serverId: id, serverName: config[kind].serverName ?? "",
+                                     libraries: config[kind].libraries.map { Set($0) })
+        MediaSharedStore.record(part: SharedSetup.part(kind), value: SharedSetup.plexEntry(value, changedAt: now()))
     }
 
     private func recordRemoved(_ parts: [String]) {
@@ -1480,36 +1482,50 @@ final class MediaServerManager: ObservableObject {
         return false
     }
 
-    // MARK: Each profile's Emby sign-in (`mediaServerAccounts`, a category older apps do not read)
+    // MARK: Each profile's other sign-ins (`mediaServerAccounts`, a category older apps do not read)
 
     /// What the active profile sends over `base`, the server's copy. nil when there is nothing.
     func outgoingAccounts(base: SharedSetup.Doc, isBase: Bool) -> SharedSetup.Doc? {
         var doc = base
-        if let part = outgoingEmby(isBase: isBase) { doc = SharedSetup.with(doc, part: SharedSetup.embyAccount, value: part) }
+        for kind in ServerKind.userKinds {
+            if let part = outgoingAccount(kind, isBase: isBase) { doc = SharedSetup.with(doc, part: SharedSetup.accountPart(kind), value: part) }
+        }
         return doc.isEmpty ? nil : doc
     }
 
-    private func outgoingEmby(isBase: Bool) -> SharedSetup.Doc? {
+    private func outgoingAccount(_ kind: ServerKind, isBase: Bool) -> SharedSetup.Doc? {
         rescope()
         guard isBase || perProfile else { return nil }
-        let at = config.embyChangedAt
-        guard let server = config.embyServerId, let user = config.embyUserId else {
-            return at > 0 ? SharedSetup.removedEntry(changedAt: at) : nil
+        let here = config[kind]
+        guard let server = here.serverId, let user = here.userId else {
+            return here.changedAt > 0 ? SharedSetup.removedEntry(changedAt: here.changedAt) : nil
         }
         // A Keychain that cannot be read now is no sign-out.
-        guard let signIn = embySignIn() else { return nil }
-        let account = SharedSetup.EmbyAccount(
-            token: signIn.token, userId: user, userName: config.embyUserName ?? "", serverId: server,
-            serverName: config.embyServerName ?? "Emby", address: signIn.address,
-            libraries: config.embyLibraries.map { Set($0) }, seerrSession: config.seerrViaEmby ? seerrSession : nil)
-        return SharedSetup.embyAccountEntry(account, changedAt: at)
+        guard let signIn = self.signIn(kind) else { return nil }
+        let account = SharedSetup.UserAccount(
+            token: signIn.token, userId: user, userName: here.userName ?? "", serverId: server,
+            serverName: here.serverName ?? kind.label, address: signIn.address,
+            libraries: here.libraries.map { Set($0) }, seerrSession: config.seerrVia(kind) ? seerrSession : nil)
+        return SharedSetup.userAccountEntry(account, changedAt: here.changedAt)
     }
 
-    /// Takes in a profile's Emby sign-in. True when this device should send its own back.
+    /// Takes in a profile's sign-ins. True when this device should send its own back.
     func receiveAccounts(_ remote: SharedSetup.Doc, isBase: Bool) async -> Bool {
+        var newer = false
+        for kind in ServerKind.userKinds {
+            guard let part = remote[SharedSetup.accountPart(kind)] as? SharedSetup.Doc else {
+                newer = newer || outgoingAccount(kind, isBase: isBase) != nil
+                continue
+            }
+            let mine = await receiveAccount(part, kind, isBase: isBase)
+            newer = newer || mine
+        }
+        return newer
+    }
+
+    private func receiveAccount(_ part: SharedSetup.Doc, _ kind: ServerKind, isBase: Bool) async -> Bool {
         rescope()
-        guard let part = remote[SharedSetup.embyAccount] as? SharedSetup.Doc else { return outgoingEmby(isBase: isBase) != nil }
-        let account = SharedSetup.embyAccount(part)
+        let account = SharedSetup.userAccount(part, kind)
         if !isBase && !perProfile {
             // Only a sign-in from a device with separate accounts can be here.
             guard account != nil,
@@ -1518,34 +1534,34 @@ final class MediaServerManager: ObservableObject {
             setPerProfile(true)
             applyingShared = false
         }
-        let localAt = config.embyChangedAt
+        let here = config[kind]
         let remoteAt = SharedSetup.changedAt(part)
-        guard SharedSetup.takes(remoteAt: remoteAt, localAt: localAt, signedInHere: config.embyConnected) else {
+        guard SharedSetup.takes(remoteAt: remoteAt, localAt: here.changedAt, signedInHere: here.connected) else {
             // A request session the other device has and this one lost is still worth taking.
-            if let account { takeSeerrSession(account) }
-            return localAt > remoteAt
+            if let account { takeSeerrSession(account, kind) }
+            return here.changedAt > remoteAt
         }
         guard let account else {
-            if config.embyConnected, SharedSetup.isSignOut(part) { signOutEmby(stamp: remoteAt, record: false) }
+            if here.connected, SharedSetup.isSignOut(part) { signOut(kind, stamp: remoteAt, record: false) }
             return false
         }
         applyingShared = true
         defer { applyingShared = false }
         let libraries: [String]? = account.libraries.map { $0.sorted() }
-        if let here = embySignIn(), here.token == account.token, here.address == account.address, config.embyServerId == account.serverId {
-            update { $0.embyLibraries = libraries; $0.embyChangedAt = remoteAt }
+        if let mine = signIn(kind), mine.token == account.token, mine.address == account.address, here.serverId == account.serverId {
+            update { $0[kind].libraries = libraries; $0[kind].changedAt = remoteAt }
             libraryReadAt = .distantPast
         } else {
-            adoptEmby(EmbyServer(id: account.serverId, name: account.serverName, address: account.address),
-                      EmbySignIn(token: account.token, userId: account.userId, userName: account.userName, serverId: account.serverId),
-                      libraries: libraries, stamp: remoteAt)
+            adopt(kind, UserServer(id: account.serverId, name: account.serverName, address: account.address),
+                  UserSignIn(token: account.token, userId: account.userId, userName: account.userName, serverId: account.serverId),
+                  libraries: libraries, stamp: remoteAt)
         }
-        // A request server signed in to with Emby waits for the Emby sign-in.
+        // A request server signed in to with this server waits for its sign-in.
         let doc = MediaSharedStore.stored()
-        if SharedSetup.seerrKind(doc) == ServerKind.emby.label, !SharedSetup.isRemoved(doc, part: SharedSetup.seerr) {
+        if SharedSetup.seerrKind(doc) == kind.label, !SharedSetup.isRemoved(doc, part: SharedSetup.seerr) {
             await applySharedSeerr(doc)
         }
-        takeSeerrSession(account)
+        takeSeerrSession(account, kind)
         return false
     }
 
@@ -1557,7 +1573,7 @@ final class MediaServerManager: ObservableObject {
         // A sign-in is never kept here: it is stored in the Keychain only.
         var arriving = remote
         arriving[SharedSetup.plexAccount] = nil
-        arriving[SharedSetup.embyAccount] = nil
+        for kind in ServerKind.userKinds { arriving[SharedSetup.accountPart(kind)] = nil }
         let merged = SharedSetup.merge(before, arriving)
         if !SharedSetup.equal(MediaSharedStore.stored(), merged) { MediaSharedStore.save(merged) }
         let changed = MediaSharedStore.changedParts(before: before, after: merged)
@@ -1570,7 +1586,7 @@ final class MediaServerManager: ObservableObject {
     func applyWaitingSetup(_ kind: ServerKind) async {
         guard scope.isEmpty else { return }
         let doc = MediaSharedStore.stored()
-        var waiting: Set<String> = [kind == .plex ? SharedSetup.plex : SharedSetup.emby]
+        var waiting: Set<String> = [SharedSetup.part(kind)]
         if (SharedSetup.seerrKind(doc) ?? ServerKind.plex.label) == kind.label { waiting.insert(SharedSetup.seerr) }
         let parts = waiting.filter { !SharedSetup.isRemoved(doc, part: $0) }
         if !parts.isEmpty { await applyShared(doc, parts: parts) }
@@ -1584,7 +1600,7 @@ final class MediaServerManager: ObservableObject {
             setPerProfile(on)
         }
         if parts.contains(SharedSetup.plex) { await applySharedPlex(doc) }
-        if parts.contains(SharedSetup.emby) { applySharedEmby(doc) }
+        for kind in ServerKind.userKinds where parts.contains(SharedSetup.part(kind)) { applySharedServer(doc, kind) }
         if parts.contains(SharedSetup.seerr) || parts.contains(SharedSetup.seerrSignIn) { await applySharedSeerr(doc) }
         // "Notify Me When Ready" and playlist reporting stay per device.
     }
@@ -1609,17 +1625,18 @@ final class MediaServerManager: ObservableObject {
     }
 
     /// Only the libraries of the same server are taken; the sign-in comes by itself (`receiveAccounts`).
-    private func applySharedEmby(_ doc: SharedSetup.Doc) {
-        guard config.embyConnected else { return }
-        if SharedSetup.isRemoved(doc, part: SharedSetup.emby) {
-            let at = (doc[SharedSetup.emby] as? SharedSetup.Doc).map { SharedSetup.changedAt($0) } ?? now()
-            signOutEmby(stamp: at, record: false)
+    private func applySharedServer(_ doc: SharedSetup.Doc, _ kind: ServerKind) {
+        guard config[kind].connected else { return }
+        let name = SharedSetup.part(kind)
+        if SharedSetup.isRemoved(doc, part: name) {
+            let at = (doc[name] as? SharedSetup.Doc).map { SharedSetup.changedAt($0) } ?? now()
+            signOut(kind, stamp: at, record: false)
             return
         }
-        guard let wanted = SharedSetup.embyOf(doc), wanted.serverId == config.embyServerId else { return }
+        guard let wanted = SharedSetup.serverOf(doc, kind), wanted.serverId == config[kind].serverId else { return }
         let libs: [String]? = wanted.libraries.map { $0.sorted() }
-        if libs != config.embyLibraries {
-            update { $0.embyLibraries = libs }
+        if libs != config[kind].libraries {
+            update { $0[kind].libraries = libs }
             Task { await reloadLibrary(changed: true) }
         }
     }
@@ -1629,14 +1646,17 @@ final class MediaServerManager: ObservableObject {
             if config.seerrConnected { disconnectSeerr(record: false) }
             return
         }
-        guard let url = SharedSetup.seerrURL(doc), config.seerrURL != url else { return }
-        if SharedSetup.seerrKind(doc) == ServerKind.emby.label {
-            // The session comes with the Emby sign-in, else settings asks for the password. Plex is never tried.
-            if config.embyConnected { adoptSeerrViaEmby(url) }
+        guard let url = SharedSetup.seerrURL(doc) else { return }
+        let said = SharedSetup.seerrKind(doc)
+        guard SharedSetup.changesSeerr(url: url, kind: said, fromURL: config.seerrURL, kind: config.seerrKind) else { return }
+        // A kind this version does not know waits for an update: Plex would only be refused.
+        guard let kind = said.map({ ServerKind(rawValue: $0) }) ?? .plex else { return }
+        if kind != .plex {
+            // The session comes with that server's sign-in, else settings asks for its password.
+            // Plex is never tried.
+            if config[kind].connected { adoptSeerr(url, kind) }
             return
         }
-        // A kind this version does not know waits for an update: Plex would only be refused.
-        guard (SharedSetup.seerrKind(doc) ?? ServerKind.plex.label) == ServerKind.plex.label else { return }
         guard plexAccountToken != nil else { return }
         // The home address stays: it is per device and not shared.
         await connectSeerr(address: url, home: config.seerrHomeURL ?? "")
@@ -1663,8 +1683,8 @@ extension MediaServerManager {
     static let iCloudKey = "mediaServers.v1"
     /// The default profile's Plex sign-in, in iCloud Keychain, only with credential sync on.
     private static let iCloudSignInKey = "mediaServer.iCloudPlexSignIn.v1"
-    /// Its Emby sign-in, the same way, under a name of its own that older apps never read.
-    private static let iCloudEmbyKey = "mediaServer.iCloudEmbySignIn.v1"
+    /// Its other sign-ins, the same way, under names of their own that older apps never read.
+    private static func iCloudKey(_ kind: ServerKind) -> String { "mediaServer.iCloud\(kind.label)SignIn.v1" }
 
     private static func decodeDoc(_ text: String?) -> SharedSetup.Doc? {
         guard let data = text?.data(using: .utf8),
@@ -1684,8 +1704,10 @@ extension MediaServerManager {
         guard activeProfileToken.isEmpty else { return }
         let store = NSUbiquitousKeyValueStore.default
         let remote = Self.decodeDoc(store.string(forKey: Self.iCloudKey))
-        if credentials, let part = outgoingAccounts(base: [:], isBase: true)?[SharedSetup.embyAccount] as? SharedSetup.Doc {
-            Self.pushSignIn(part, key: Self.iCloudEmbyKey)
+        if credentials, let accounts = outgoingAccounts(base: [:], isBase: true) {
+            for kind in ServerKind.userKinds {
+                if let part = accounts[SharedSetup.accountPart(kind)] as? SharedSetup.Doc { Self.pushSignIn(part, key: Self.iCloudKey(kind)) }
+            }
         }
         guard var doc = outgoingShared(base: remote ?? [:], isBase: true) else { return }
         let account = doc[SharedSetup.plexAccount] as? SharedSetup.Doc
@@ -1717,8 +1739,9 @@ extension MediaServerManager {
         }
         var newer = false
         if !doc.isEmpty { newer = await receiveSync(doc, isBase: true) }
-        if credentials, let part = Self.decodeDoc(KeychainHelper.load(key: Self.iCloudEmbyKey, synchronizable: true)) {
-            let mine = await receiveAccounts([SharedSetup.embyAccount: part], isBase: true)
+        for kind in ServerKind.userKinds where credentials {
+            guard let part = Self.decodeDoc(KeychainHelper.load(key: Self.iCloudKey(kind), synchronizable: true)) else { continue }
+            let mine = await receiveAccount(part, kind, isBase: true)
             newer = newer || mine
         }
         if newer { pushToICloud(credentials: credentials) }

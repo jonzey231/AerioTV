@@ -3,7 +3,8 @@ import Foundation
 /// Emby requests (sources in the test fixtures' README). The token travels in the X-Emby-Token
 /// header, never in an address. `deviceId` is this install's id: Emby lists the device under it.
 /// Ported from the Android app (core/media/emby/EmbyClient.kt).
-struct EmbyClient: Sendable {
+struct EmbyClient: UserServerClient {
+    static let root = "/emby"
     static let product = "AerioTV"
     static let probeTimeout: TimeInterval = 4
     private static let requestTimeout: TimeInterval = 15
@@ -29,29 +30,29 @@ struct EmbyClient: Sendable {
     // MARK: Before and while signing in
 
     /// What the server says about itself, before anyone signs in. Also the reachability probe.
-    func serverInfo(_ address: String) async -> EmbyServerInfo? {
+    func serverInfo(_ address: String) async -> UserServerInfo? {
         await ok("GET", "\(Self.base(address))/System/Info/Public", token: nil, timeout: Self.probeTimeout).flatMap(EmbyParser.serverInfo)
     }
 
     /// The users the server shows on its sign-in screen; nil when it did not answer.
-    func publicUsers(_ address: String) async -> [EmbyServerUser]? {
+    func publicUsers(_ address: String) async -> [ServerUser]? {
         await ok("GET", "\(Self.base(address))/Users/Public", token: nil).flatMap(EmbyParser.users)
     }
 
     /// Signs in with a name and password. The password is sent once and never kept.
-    func signIn(_ address: String, userName: String, password: String) async -> EmbySignIn? {
+    func signIn(_ address: String, userName: String, password: String) async -> UserSignIn? {
         await ok("POST", "\(Self.base(address))/Users/AuthenticateByName", token: nil, body: ["Username": userName, "Pw": password])
             .flatMap(EmbyParser.signIn)
     }
 
     /// Joins a server found through Emby Connect: trades the server's access key for its own user
     /// and token. Nil when the server refused or did not answer.
-    func connectExchange(_ address: String, server: EmbyConnectServer, account: EmbyConnectAccount) async -> EmbySignIn? {
+    func connectExchange(_ address: String, server: EmbyConnectServer, account: EmbyConnectAccount) async -> UserSignIn? {
         let base = Self.base(address)
         guard let own = await ok("GET", "\(base)/Connect/Exchange?format=json&ConnectUserId=\(enc(account.userId))", token: server.accessKey)
             .flatMap(EmbyParser.connectExchanged), !Task.isCancelled else { return nil }
         let name = await ok("GET", "\(base)/Users/\(enc(own.userId))", token: own.token).flatMap(EmbyParser.userName) ?? ""
-        return EmbySignIn(token: own.token, userId: own.userId, userName: name, serverId: server.id)
+        return UserSignIn(token: own.token, userId: own.userId, userName: name, serverId: server.id)
     }
 
     // MARK: Libraries
@@ -74,10 +75,8 @@ struct EmbyClient: Sendable {
 
     /// Every episode of a show, in season and episode order.
     func episodes(_ base: String, token: String, userId: String, showId: String) async -> [ServerItem]? {
-        await ok("GET", "\(base)/Shows/\(enc(showId))/Episodes?UserId=\(enc(userId))&Fields=\(Self.listFields)&EnableUserData=true", token: token)
-            .flatMap(EmbyParser.page)?.items
-            .filter { $0.type == .episode }
-            .sorted { ($0.season ?? 0, $0.episode ?? 0) < ($1.season ?? 0, $1.episode ?? 0) }
+        EmbyParser.inOrder(await ok("GET", "\(base)/Shows/\(enc(showId))/Episodes?UserId=\(enc(userId))&Fields=\(Self.listFields)&EnableUserData=true", token: token)
+            .flatMap(EmbyParser.page))
     }
 
     /// Episodes the account is part way through, then the ones up next: Emby keeps these as two
@@ -88,10 +87,7 @@ struct EmbyClient: Sendable {
         async let next = ok("GET", "\(base)/Shows/NextUp?UserId=\(enc(userId))&Fields=\(Self.listFields)" +
             "&Limit=\(Self.deck)&EnableUserData=true", token: token).flatMap(EmbyParser.page)?.items
         let (started, upNext) = await (resume, next)
-        if started == nil && upNext == nil { return nil }
-        let first = (started ?? []).filter { $0.type == .episode }.sorted { $0.lastViewedAt > $1.lastViewedAt }
-        let seen = Set(first.map(\.ratingKey))
-        return first + (upNext ?? []).filter { $0.type == .episode && !seen.contains($0.ratingKey) }
+        return EmbyParser.deck(started, upNext)
     }
 
     /// The latest additions to a library: its movies and shows, or its episodes.
@@ -107,15 +103,7 @@ struct EmbyClient: Sendable {
 
     // MARK: Playback
 
-    enum PlayEvent: String, Sendable {
-        /// Emby opens a play session.
-        case start = "/Sessions/Playing"
-        case progress = "/Sessions/Playing/Progress"
-        /// Emby keeps the position as the resume point.
-        case stop = "/Sessions/Playing/Stopped"
-    }
-
-    func report(_ event: PlayEvent, _ base: String, token: String, id: String, play: EmbyPlays.Play, positionMs: Int64, paused: Bool) async -> Bool {
+    func report(_ event: ServerPlayEvent, _ base: String, token: String, id: String, play: ServerPlays.Play, positionMs: Int64, paused: Bool) async -> Bool {
         var body: [String: Any] = ["ItemId": id, "PlaySessionId": play.id, "PositionTicks": positionMs * EmbyParser.ticksPerMs,
                                    "PlayMethod": play.transcoding ? "Transcode" : "DirectPlay"]
         if event != .stop {
@@ -180,23 +168,17 @@ struct EmbyClient: Sendable {
     private func enc(_ value: String) -> String { EmbyParser.enc(value) }
 }
 
-/// Finding and joining an Emby server while signing in. Nothing here is kept.
+/// Joining an Emby server while signing in. Nothing here is kept.
 extension EmbyClient {
-    /// The server at an address the person typed. Nil when nothing there answers as an Emby server.
-    func server(at typed: String) async -> EmbyServer? {
-        guard let address = EmbyAddress.normalize(typed), let info = await serverInfo(address) else { return nil }
-        return EmbyServer(id: info.id, name: info.name, address: address)
-    }
-
     /// Joins a server of an Emby Connect account: the home address first, then the one away from
     /// home, each checked to be that server. Nil when neither answered or the server refused.
-    func join(_ server: EmbyConnectServer, account: EmbyConnectAccount) async -> (server: EmbyServer, signIn: EmbySignIn)? {
-        for address in [server.localAddress, server.remoteAddress].compactMap({ $0.flatMap(EmbyAddress.normalize) }) {
+    func join(_ server: EmbyConnectServer, account: EmbyConnectAccount) async -> (server: UserServer, signIn: UserSignIn)? {
+        for address in [server.localAddress, server.remoteAddress].compactMap({ $0.flatMap { ServerAddress.normalize($0, root: Self.root) } }) {
             guard let info = await serverInfo(address), info.id.lowercased() == server.id.lowercased() else { continue }
             // The person left meanwhile: do not sign in behind their back.
             if Task.isCancelled { return nil }
             guard let signIn = await connectExchange(address, server: server, account: account) else { return nil }
-            return (EmbyServer(id: server.id, name: server.name, address: address), signIn)
+            return (UserServer(id: server.id, name: server.name, address: address), signIn)
         }
         return nil
     }

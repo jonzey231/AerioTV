@@ -180,15 +180,18 @@ import Foundation
     let home = FakeServer(shows: [aShow("9", tmdb: "77")], episodes: ["9": (1...4).map { anEpisode("9\($0)", of: "9", 1, $0) }])
     let other = FakeServer(.emby, id: "emby-a1", shows: [aShow("60", tmdb: "77")],
                            episodes: ["60": (1...4).map { anEpisode("6\($0)", of: "60", 1, $0) }])
+    let third = FakeServer(.jellyfin, id: "jellyfin-j1", shows: [aShow("70", tmdb: "77")],
+                           episodes: ["70": (1...4).map { anEpisode("7\($0)", of: "70", 1, $0) }])
     let season = (1...4).map { WatchedTitle(anEpisode("9\($0)", of: "9", 1, $0)) }
-    let whole = await WatchRig([home, other])
+    let whole = await WatchRig([home, other, third])
     await whole.watch.markAll(season, watched: true).value
     eq(home.calls, ["episodes 9", "watched 91", "watched 92", "watched 93", "watched 94"], "the season's own server, read once")
     eq(other.calls, ["episodes 60", "watched 61", "watched 62", "watched 63", "watched 64"], "and the other")
+    eq(third.calls, ["episodes 70", "watched 71", "watched 72", "watched 73", "watched 74"], "and a Jellyfin server too")
     eq(whole.saved.count, 0, "nothing is held")
-    home.clearCalls(); other.clearCalls()
+    home.clearCalls(); other.clearCalls(); third.clearCalls()
     await whole.watch.markAll(season, watched: false).value
-    check(home.calls == ["episodes 9"] && other.calls == ["episodes 60"], "episodes already as asked are not sent")
+    check(home.calls == ["episodes 9"] && other.calls == ["episodes 60"] && third.calls == ["episodes 70"], "episodes already as asked are not sent")
 
     // One that cannot be reached holds up nothing, and is told later.
     whole.unreachable = ["plex"]

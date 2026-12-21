@@ -182,8 +182,8 @@ enum SourceBadge {
 
     /// A card among the playlist's. A stand-in (`ServerOnlyMarks`) has no playlist copy, so it names
     /// its server only. With Plex alone it still reads "Plex + Playlist", as it always has.
-    static func card(onServer: Bool, standIn: Bool, emby: Bool) -> String? {
-        standIn && emby ? plex : of(onPlex: onServer, inPlaylist: true)
+    static func card(onServer: Bool, standIn: Bool, others: Bool) -> String? {
+        standIn && others ? plex : of(onPlex: onServer, inPlaylist: true)
     }
 }
 

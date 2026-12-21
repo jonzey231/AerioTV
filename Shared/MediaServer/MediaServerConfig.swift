@@ -1,5 +1,19 @@
 import Foundation
 
+/// A server with its own users that is signed in to. The token and address are in the Keychain.
+struct ServerAccount: Equatable, Sendable {
+    var serverId: String? = nil
+    var serverName: String? = nil
+    var userId: String? = nil
+    var userName: String? = nil
+    /// Library keys to show; nil means all of the server's libraries.
+    var libraries: [String]? = nil
+    /// Unix seconds of the last change to the sign-in made here. 0 = never signed in to.
+    var changedAt: Int64 = 0
+
+    var connected: Bool { serverId != nil && userId != nil }
+}
+
 /// What this device remembers about the media servers. Sign-ins are not here: they live in the
 /// Keychain (`MediaServerSecrets`). Foundation only.
 struct MediaServerConfig: Codable, Equatable {
@@ -13,14 +27,8 @@ struct MediaServerConfig: Codable, Equatable {
     /// Unix seconds of the last change made here, for the shared setup. 0 = set up before this.
     var plexChangedAt: Int64 = 0
 
-    var embyServerId: String? = nil
-    var embyServerName: String? = nil
-    var embyUserId: String? = nil
-    var embyUserName: String? = nil
-    /// Library keys to show; nil means all of the server's libraries.
-    var embyLibraries: [String]? = nil
-    /// Unix seconds of the last change to the Emby sign-in made here. 0 = never signed in to.
-    var embyChangedAt: Int64 = 0
+    /// The sign-ins to servers with their own users, by kind; read with `config[.emby]`.
+    private var accounts: [ServerKind: ServerAccount] = [:]
 
     var seerrURL: String? = nil
     /// The kind of server account the request server was signed in to with; nil means Plex.
@@ -34,14 +42,13 @@ struct MediaServerConfig: Codable, Equatable {
     var playlistWatch = true
 
     var plexConnected: Bool { plexServerId != nil }
-    var embyConnected: Bool { embyServerId != nil && embyUserId != nil }
     var seerrConnected: Bool { seerrURL != nil }
-    /// The request server was signed in to with the Emby account.
-    var seerrViaEmby: Bool { seerrURL != nil && seerrKind == ServerKind.emby.label }
+    /// The request server was signed in to with the account of this kind of server.
+    func seerrVia(_ kind: ServerKind) -> Bool { seerrURL != nil && (seerrKind ?? ServerKind.plex.label) == kind.label }
     /// No kind is one connected before kinds were kept, which is Plex's.
-    var seerrViaPlex: Bool { seerrURL != nil && (seerrKind ?? ServerKind.plex.label) == ServerKind.plex.label }
+    var seerrViaPlex: Bool { seerrVia(.plex) }
 
-    /// Signed out of Plex. Emby and the request server are left as they are.
+    /// Signed out of Plex. Other servers and the request server are left as they are.
     mutating func clearPlex() {
         plexAccountName = nil
         plexAccountHasPass = false
@@ -52,13 +59,10 @@ struct MediaServerConfig: Codable, Equatable {
         plexChangedAt = 0
     }
 
-    mutating func clearEmby() {
-        embyServerId = nil
-        embyServerName = nil
-        embyUserId = nil
-        embyUserName = nil
-        embyLibraries = nil
-        embyChangedAt = 0
+    /// The sign-in to the server of `kind`; an empty one when there is none.
+    subscript(_ kind: ServerKind) -> ServerAccount {
+        get { accounts[kind] ?? ServerAccount() }
+        set { accounts[kind] = newValue == ServerAccount() ? nil : newValue }
     }
 }
 
@@ -75,49 +79,90 @@ extension MediaServerConfig {
         plexConnections = try c.decodeIfPresent([PlexConnection].self, forKey: .plexConnections) ?? d.plexConnections
         plexLibraries = try c.decodeIfPresent([String].self, forKey: .plexLibraries)
         plexChangedAt = try c.decodeIfPresent(Int64.self, forKey: .plexChangedAt) ?? d.plexChangedAt
-        embyServerId = try c.decodeIfPresent(String.self, forKey: .embyServerId)
-        embyServerName = try c.decodeIfPresent(String.self, forKey: .embyServerName)
-        embyUserId = try c.decodeIfPresent(String.self, forKey: .embyUserId)
-        embyUserName = try c.decodeIfPresent(String.self, forKey: .embyUserName)
-        embyLibraries = try c.decodeIfPresent([String].self, forKey: .embyLibraries)
-        embyChangedAt = try c.decodeIfPresent(Int64.self, forKey: .embyChangedAt) ?? d.embyChangedAt
         seerrURL = try c.decodeIfPresent(String.self, forKey: .seerrURL)
         seerrKind = try c.decodeIfPresent(String.self, forKey: .seerrKind)
         seerrHomeURL = try c.decodeIfPresent(String.self, forKey: .seerrHomeURL)
         seerrChangedAt = try c.decodeIfPresent(Int64.self, forKey: .seerrChangedAt) ?? d.seerrChangedAt
         notifyReady = try c.decodeIfPresent(Bool.self, forKey: .notifyReady) ?? d.notifyReady
         playlistWatch = try c.decodeIfPresent(Bool.self, forKey: .playlistWatch) ?? d.playlistWatch
+        // Beside the rest under names of their own ("embyServerId"), as they always were.
+        let own = try decoder.container(keyedBy: AccountKey.self)
+        for kind in ServerKind.userKinds {
+            self[kind] = ServerAccount(
+                serverId: try own.decodeIfPresent(String.self, forKey: AccountKey(kind, .serverId)),
+                serverName: try own.decodeIfPresent(String.self, forKey: AccountKey(kind, .serverName)),
+                userId: try own.decodeIfPresent(String.self, forKey: AccountKey(kind, .userId)),
+                userName: try own.decodeIfPresent(String.self, forKey: AccountKey(kind, .userName)),
+                libraries: try own.decodeIfPresent([String].self, forKey: AccountKey(kind, .libraries)),
+                changedAt: try own.decodeIfPresent(Int64.self, forKey: AccountKey(kind, .changedAt)) ?? 0)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(plexAccountName, forKey: .plexAccountName)
+        try c.encode(plexAccountHasPass, forKey: .plexAccountHasPass)
+        try c.encodeIfPresent(plexServerId, forKey: .plexServerId)
+        try c.encodeIfPresent(plexServerName, forKey: .plexServerName)
+        try c.encode(plexConnections, forKey: .plexConnections)
+        try c.encodeIfPresent(plexLibraries, forKey: .plexLibraries)
+        try c.encode(plexChangedAt, forKey: .plexChangedAt)
+        try c.encodeIfPresent(seerrURL, forKey: .seerrURL)
+        try c.encodeIfPresent(seerrKind, forKey: .seerrKind)
+        try c.encodeIfPresent(seerrHomeURL, forKey: .seerrHomeURL)
+        try c.encode(seerrChangedAt, forKey: .seerrChangedAt)
+        try c.encode(notifyReady, forKey: .notifyReady)
+        try c.encode(playlistWatch, forKey: .playlistWatch)
+        var own = encoder.container(keyedBy: AccountKey.self)
+        for (kind, account) in accounts {
+            try own.encodeIfPresent(account.serverId, forKey: AccountKey(kind, .serverId))
+            try own.encodeIfPresent(account.serverName, forKey: AccountKey(kind, .serverName))
+            try own.encodeIfPresent(account.userId, forKey: AccountKey(kind, .userId))
+            try own.encodeIfPresent(account.userName, forKey: AccountKey(kind, .userName))
+            try own.encodeIfPresent(account.libraries, forKey: AccountKey(kind, .libraries))
+            try own.encode(account.changedAt, forKey: AccountKey(kind, .changedAt))
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case plexAccountName, plexAccountHasPass, plexServerId, plexServerName, plexConnections, plexLibraries, plexChangedAt
+        case seerrURL, seerrKind, seerrHomeURL, seerrChangedAt, notifyReady, playlistWatch
+    }
+
+    /// One field of one server's sign-in: "embyServerId", "jellyfinChangedAt".
+    private struct AccountKey: CodingKey {
+        enum Field: String {
+            case serverId = "ServerId", serverName = "ServerName", userId = "UserId", userName = "UserName"
+            case libraries = "Libraries", changedAt = "ChangedAt"
+        }
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(_ kind: ServerKind, _ field: Field) { stringValue = kind.id + field.rawValue }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
     }
 }
 
 /// Plain-text copy shown for the Media Server settings row.
 enum MediaServerCopy {
-    /// What is connected: "Plex", "Emby and Seerr", "Plex, Emby and Seerr".
-    static func subtitle(plex: Bool, emby: Bool = false, seerr: Bool) -> String {
-        let names = [plex ? "Plex" : nil, emby ? "Emby" : nil, seerr ? "Seerr" : nil].compactMap { $0 }
+    /// What is connected: "Plex", "Emby and Seerr", "Plex, Emby, Jellyfin and Seerr".
+    static func subtitle(_ servers: Set<ServerKind>, seerr: Bool) -> String {
+        let names = ServerKind.allCases.filter { servers.contains($0) }.map(\.label) + (seerr ? ["Seerr"] : [])
         guard let last = names.last else { return "Not connected" }
         return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
     }
 
-    static let seerrFooter = "Find and request movies and shows. Signs in with your Plex account. At home, the home network address is tried first."
-    static let seerrFooterEmby = "Find and request movies and shows. Signs in with your Emby account; asks for its password once and never keeps it. At home, the home network address is tried first."
-
-    /// Why a request server refused an Emby sign-in, from the `mediaServerType` it reports (1 Plex,
-    /// 2 Jellyfin, 3 Emby, 4 not set up; nil from one that has no such sign-in, as Overseerr).
-    static func seerrRefusedEmby(mediaServerType: Int?) -> String {
-        switch mediaServerType {
-        case 3: return "The server did not accept this Emby account."
-        case 1: return "This request server uses Plex. Sign in to Plex to use it."
-        case 2: return "This request server uses Jellyfin, not Emby."
-        case 4: return "Finish setting up the request server first."
-        default: return "This request server cannot sign in with Emby. It needs Seerr or Jellyseerr."
-        }
+    /// Under the request server's rows. `via` is the server whose password signs in, nil with Plex.
+    static func seerrFooter(via: ServerKind?) -> String {
+        let how = via.map { "Signs in with your \($0.label) account; asks for its password once and never keeps it." }
+            ?? "Signs in with your Plex account."
+        return "Find and request movies and shows. \(how) At home, the home network address is tried first."
     }
 
-    /// The setting that gives each profile its own sign-ins, and its note. It names Plex until Emby
-    /// is connected, whose sign-in it covers too.
-    static func ownAccounts(on: Bool, emby: Bool) -> (title: String, note: String) {
-        guard emby else {
+    /// The setting that gives each profile its own sign-ins, and its note. It names Plex until
+    /// another server is connected, whose sign-in it covers too.
+    static func ownAccounts(on: Bool, others: Bool) -> (title: String, note: String) {
+        guard others else {
             return ("Separate Plex account for each profile",
                     on ? "Each profile signs in to Plex on its own, with its own watch history." : "All profiles use the same Plex sign-in.")
         }
@@ -151,8 +196,9 @@ enum MediaServerSecretKey {
     static let plexAccount = "mediaserver.plex.account"
     static let plexServer = "mediaserver.plex.server"
     static let seerrSession = "mediaserver.seerr.session"
-    static let embyToken = "mediaserver.emby.token"
-    static let embyAddress = "mediaserver.emby.address"
+    /// The token and address of a server with its own users.
+    static func token(_ kind: ServerKind) -> String { "mediaserver.\(kind.id).token" }
+    static func address(_ kind: ServerKind) -> String { "mediaserver.\(kind.id).address" }
 }
 
 /// Which libraries of a server are shown.

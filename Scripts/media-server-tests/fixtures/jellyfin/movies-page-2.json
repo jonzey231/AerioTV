@@ -1,0 +1,60 @@
+{
+  "Items": [
+    {
+      "Name": "Contract Clip Without Ids",
+      "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+      "Id": "00000000000000000000000000000103",
+      "DateCreated": "2026-12-21T12:56:53.5920944Z",
+      "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "ChannelId": null,
+      "RunTimeTicks": 3600000000,
+      "ProviderIds": {},
+      "IsFolder": false,
+      "Type": "Movie",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "00000000-0000-0000-0000-000000000103",
+        "ItemId": "00000000000000000000000000000103"
+      },
+      "VideoType": "VideoFile",
+      "ImageTags": {},
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    },
+    {
+      "Name": "Inception",
+      "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+      "Id": "00000000000000000000000000000104",
+      "DateCreated": "2026-12-21T12:56:53.5720943Z",
+      "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "ChannelId": null,
+      "RunTimeTicks": 3600000000,
+      "ProductionYear": 2010,
+      "ProviderIds": {
+        "Imdb": "tt1375666",
+        "Tmdb": "27205"
+      },
+      "IsFolder": false,
+      "Type": "Movie",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "27205",
+        "ItemId": "00000000000000000000000000000104"
+      },
+      "VideoType": "VideoFile",
+      "ImageTags": {
+        "Primary": "69f8719d1b16d7b812eef8b8f1e2b948"
+      },
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    }
+  ],
+  "TotalRecordCount": 6,
+  "StartIndex": 2
+}

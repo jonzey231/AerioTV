@@ -1,0 +1,10 @@
+{
+  "Authenticated": false,
+  "Secret": "token-secret",
+  "Code": "868726",
+  "DeviceId": "device-1",
+  "DeviceName": "Android",
+  "AppName": "AerioTV",
+  "AppVersion": "1",
+  "DateAdded": "2026-12-21T12:57:39.8802445Z"
+}

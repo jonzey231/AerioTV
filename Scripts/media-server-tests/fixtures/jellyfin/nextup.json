@@ -1,0 +1,39 @@
+{
+  "Items": [
+    {
+      "Name": "Breaking Bad - S01E02",
+      "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+      "Id": "00000000000000000000000000000212",
+      "DateCreated": "2026-12-21T12:56:53.6020945Z",
+      "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "ChannelId": null,
+      "RunTimeTicks": 3600000000,
+      "IndexNumber": 2,
+      "ParentIndexNumber": 1,
+      "ProviderIds": {},
+      "IsFolder": false,
+      "Type": "Episode",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "81189001002",
+        "ItemId": "00000000000000000000000000000212"
+      },
+      "SeriesName": "Breaking Bad",
+      "SeriesId": "00000000000000000000000000000200",
+      "SeasonId": "693e23fe65b9df04cd59bfb88bef2982",
+      "SeriesPrimaryImageTag": "e1763e44c1564302d7c706fcbdb6eced",
+      "SeasonName": "Season 1",
+      "VideoType": "VideoFile",
+      "ImageTags": {
+        "Primary": "5321806680e8943dd445ba7007ca047b"
+      },
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    }
+  ],
+  "TotalRecordCount": 1,
+  "StartIndex": 0
+}

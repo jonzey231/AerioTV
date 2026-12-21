@@ -1,0 +1,11 @@
+{
+  "Name": "alex",
+  "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+  "Id": "0000000000000000000000000000a001",
+  "PrimaryImageTag": "52f09dadfcb027085d14b0e96d744bd4",
+  "HasPassword": true,
+  "HasConfiguredPassword": true,
+  "HasConfiguredEasyPassword": false,
+  "EnableAutoLogin": false,
+  "LastActivityDate": "2026-12-21T12:57:39.6651184Z"
+}

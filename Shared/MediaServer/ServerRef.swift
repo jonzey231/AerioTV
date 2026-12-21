@@ -7,13 +7,30 @@ import Foundation
 enum ServerKind: String, Sendable, Codable, CaseIterable {
     case plex = "Plex"
     case emby = "Emby"
+    case jellyfin = "Jellyfin"
 
     var label: String { rawValue }
 
-    /// The kind a `ServerRef` tag belongs to; nil for a tag no kind claims.
+    /// What stored keys, tags and shared setup parts call it. Never changes.
+    var id: String {
+        switch self {
+        case .plex: return "plex"
+        case .emby: return "emby"
+        case .jellyfin: return "jellyfin"
+        }
+    }
+
+    /// The kinds with users of their own, each signed in to at an address.
+    static let userKinds: [ServerKind] = [.emby, .jellyfin]
+
+    /// The `ServerRef` tag of the titles of the server of this kind with the id `serverId`.
+    func tag(_ serverId: String) -> String {
+        self == .plex ? ServerRef.plexTag : "\(id)-" + serverId.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
+    }
+
+    /// The kind a tag belongs to; nil for a tag no kind claims.
     static func ofTag(_ tag: String) -> ServerKind? {
-        if tag == ServerRef.plexTag { return .plex }
-        return tag.hasPrefix(ServerRef.embyPrefix) ? .emby : nil
+        tag == ServerRef.plexTag ? .plex : userKinds.first { tag.hasPrefix($0.id + "-") }
     }
 }
 
@@ -27,7 +44,6 @@ enum ServerKind: String, Sendable, Codable, CaseIterable {
 enum ServerRef {
     /// The tag of the Plex server. One Plex server is signed in at a time.
     static let plexTag = "plex"
-    static let embyPrefix = "emby-"
     private static let thumbPrefix = "ms-thumb:"
 
     static func global(tag: String, _ ratingKey: String) -> String {

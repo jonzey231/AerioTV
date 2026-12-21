@@ -1190,7 +1190,8 @@ enum DsyncManual {
 /// values are in the Keychain under those (`save` / `load`), wherever in the copy the sign-in sits.
 enum DsyncAccountSecret {
     /// What is a secret in each sign-in part.
-    private static let SECRETS = ["plexAccount": ["token"], "embyAccount": ["token", "address", "seerrSession"]]
+    private static let SECRETS = ["plexAccount": ["token"], "embyAccount": ["token", "address", "seerrSession"],
+                                  "jellyfinAccount": ["token", "address", "seerrSession"]]
     private static let DIGEST_SUFFIX = "Sha256"
     /// A sign-in kept whole in the Keychain: the only member of what is saved in its place.
     private static let WHOLE = "signInSha256"

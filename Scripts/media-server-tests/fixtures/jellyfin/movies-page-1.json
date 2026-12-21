@@ -1,0 +1,68 @@
+{
+  "Items": [
+    {
+      "Name": "Amélie",
+      "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+      "Id": "00000000000000000000000000000102",
+      "DateCreated": "2026-12-21T12:56:53.5870944Z",
+      "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "ChannelId": null,
+      "RunTimeTicks": 3600000000,
+      "ProductionYear": 2001,
+      "ProviderIds": {
+        "Imdb": "tt0211915",
+        "Tmdb": "194"
+      },
+      "IsFolder": false,
+      "Type": "Movie",
+      "UserData": {
+        "PlayedPercentage": 16.666666666666664,
+        "PlaybackPositionTicks": 600000000,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "LastPlayedDate": "2026-12-21T12:57:45.1929102Z",
+        "Played": false,
+        "Key": "00000000-0000-0000-0000-000000000102",
+        "ItemId": "00000000000000000000000000000102"
+      },
+      "VideoType": "VideoFile",
+      "ImageTags": {
+        "Primary": "156126309803b65f64789eefe8d7c663"
+      },
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    },
+    {
+      "Name": "Arrival",
+      "ServerId": "7c1d9e5b3a8f4c2e9b6d0f1a2c3e4b5d",
+      "Id": "00000000000000000000000000000101",
+      "DateCreated": "2026-12-21T12:56:53.5770943Z",
+      "Container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "ChannelId": null,
+      "RunTimeTicks": 3600000000,
+      "ProductionYear": 2016,
+      "ProviderIds": {
+        "Imdb": "tt2543164",
+        "Tmdb": "329865"
+      },
+      "IsFolder": false,
+      "Type": "Movie",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "Key": "329865",
+        "ItemId": "00000000000000000000000000000101"
+      },
+      "VideoType": "VideoFile",
+      "ImageTags": {
+        "Primary": "0e7a130c6153575d622c1c1319832de5"
+      },
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    }
+  ],
+  "TotalRecordCount": 6,
+  "StartIndex": 0
+}

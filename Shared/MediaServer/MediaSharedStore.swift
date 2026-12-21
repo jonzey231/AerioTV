@@ -36,10 +36,11 @@ enum MediaSharedStore {
                                         libraries: config.plexLibraries.map { Set($0) })
             doc = SharedSetup.with(doc, part: SharedSetup.plex, value: SharedSetup.plexEntry(here, changedAt: 0))
         }
-        if let id = config.embyServerId, doc[SharedSetup.emby] == nil {
-            let here = SharedSetup.Plex(serverId: id, serverName: config.embyServerName ?? "",
-                                        libraries: config.embyLibraries.map { Set($0) })
-            doc = SharedSetup.with(doc, part: SharedSetup.emby, value: SharedSetup.embyEntry(here, changedAt: 0))
+        for kind in ServerKind.userKinds {
+            let account = config[kind], part = SharedSetup.part(kind)
+            guard let id = account.serverId, doc[part] == nil else { continue }
+            let here = SharedSetup.Plex(serverId: id, serverName: account.serverName ?? "", libraries: account.libraries.map { Set($0) })
+            doc = SharedSetup.with(doc, part: part, value: SharedSetup.plexEntry(here, changedAt: 0))
         }
         if let kind = config.seerrKind, config.seerrURL != nil, doc[SharedSetup.seerr] == nil, doc[SharedSetup.seerrSignIn] == nil {
             doc = SharedSetup.with(doc, part: SharedSetup.seerrSignIn, value: SharedSetup.seerrSignInEntry(kind: kind, changedAt: 0))
@@ -64,19 +65,22 @@ enum MediaSharedStore {
         guard JSONSerialization.isValidJSONObject(doc),
               let data = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) else { return "" }
         // Each profile's sign-in is sent with that profile, so its changes count too.
-        return (String(data: data, encoding: .utf8) ?? "") + stamps(defaults, \.plexChangedAt).joined(separator: ",")
+        return (String(data: data, encoding: .utf8) ?? "") + stamps(defaults) { $0.plexChangedAt }.joined(separator: ",")
     }
 
-    /// The same for the sign-ins the `mediaServerAccounts` category carries: Emby's. Empty until
-    /// someone signs in to one.
+    /// The same for the sign-ins the `mediaServerAccounts` category carries. Empty until someone
+    /// signs in to one.
     static func accountsSignature(_ defaults: UserDefaults = .standard) -> String {
-        stamps(defaults, \.embyChangedAt).filter { !$0.hasSuffix("=0") }.joined(separator: ",")
+        ServerKind.userKinds.flatMap { kind in
+            // Emby's came first and is not named, so nothing is sent again after an update.
+            stamps(defaults) { $0[kind].changedAt }.filter { !$0.hasSuffix("=0") }.map { kind == .emby ? $0 : "\(kind.id) \($0)" }
+        }.joined(separator: ",")
     }
 
-    private static func stamps(_ defaults: UserDefaults, _ stamp: KeyPath<MediaServerConfig, Int64>) -> [String] {
+    private static func stamps(_ defaults: UserDefaults, _ stamp: (MediaServerConfig) -> Int64) -> [String] {
         defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(configKey) }.sorted().map { key in
             let config = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(MediaServerConfig.self, from: $0) }
-            return "\(key)=\(config?[keyPath: stamp] ?? 0)"
+            return "\(key)=\(config.map(stamp) ?? 0)"
         }
     }
 

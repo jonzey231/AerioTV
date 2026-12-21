@@ -1334,9 +1334,9 @@ do {
     check(!DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored) { _ in nil }).contains("plexAccount"), "no token here: left out")
 }
 
-// Nor an Emby sign-in's token, address or request session.
-do {
-    let bucket = obj(#"{"categories":{"mediaServerAccounts":{"data":{"embyAccount":{"token":"tok-secret","userId":"u1","address":"http://nas-secret:8096","seerrSession":"ses-secret","changedAt":5},"later":{"x":1}}}}}"#)
+// Nor an Emby or Jellyfin sign-in's token, address or request session.
+for part in ["embyAccount", "jellyfinAccount"] {
+    let bucket = obj(#"{"categories":{"mediaServerAccounts":{"data":{"\#(part)":{"token":"tok-secret","userId":"u1","address":"http://nas-secret:8096","seerrSession":"ses-secret","changedAt":5},"later":{"x":1}}}}}"#)
     var kept: [String: String] = [:]
     let stored = DsyncAccountSecret.redact(bucket) { kept[$0] = $1 }
     let text = DsyncJSONEncoder.encode(stored)
@@ -1344,9 +1344,9 @@ do {
     eq(DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored) { kept[$0] }), DsyncJSONEncoder.encode(bucket), "they come back, in place")
     let session = DsyncSecretCache.digest("ses-secret")
     let partly = DsyncJSONEncoder.encode(DsyncAccountSecret.restore(stored) { $0 == session ? nil : kept[$0] })
-    check(!partly.contains("embyAccount") && partly.contains("later"), "one missing: the sign-in is left out, the rest stays")
+    check(!partly.contains(part) && partly.contains("later"), "one missing: the sign-in is left out, the rest stays")
     check(!text.contains("\"later\":{\"x\"") && kept.count == 4, "a sign-in this version does not know is kept whole")
-    let signedOut = obj(#"{"embyAccount":{"removed":true,"changedAt":9}}"#)
+    let signedOut = obj(#"{"\#(part)":{"removed":true,"changedAt":9}}"#)
     eq(DsyncJSONEncoder.encode(DsyncAccountSecret.redact(signedOut) { _, _ in check(false, "a sign-out has no secret") }), DsyncJSONEncoder.encode(signedOut), "a sign-out stays as it is")
 }
 
