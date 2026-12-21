@@ -26,6 +26,12 @@ import SQLite3
 // about 180 rows by primary key on the calling thread when a window is
 // missed; `VODWindowList` prefetches ahead of the scroll so that path is
 // rare (a rail jump, the first frame of a new list).
+//
+// SQLite holds a connection's mutex for the whole of one step, and a sort or
+// a large DELETE is a single step that lasts as long as the walk. So three
+// connections: `db` for `work`, `scanReader` for the grid's whole-catalog
+// scan (on its own queue, so counts and page writes do not queue behind it),
+// and `rowReader` for windows of rows, which is the only one main touches.
 final class VODCatalogStore: @unchecked Sendable {
 
     static let shared = VODCatalogStore()
@@ -39,9 +45,16 @@ final class VODCatalogStore: @unchecked Sendable {
 
     private let work = DispatchQueue(label: "app.molinete.aerio.vodcatalog", qos: .utility)
     private let prefetchQueue = DispatchQueue(label: "app.molinete.aerio.vodcatalog.prefetch", qos: .utility)
+    private let scanQueue = DispatchQueue(label: "app.molinete.aerio.vodcatalog.scan", qos: .utility)
+    private let orderQueue = DispatchQueue(label: "app.molinete.aerio.vodcatalog.order", qos: .userInitiated)
     private let dbLock = NSRecursiveLock()
     private var db: OpaquePointer?
     private var didOpen = false
+    /// Names this database file. tvOS may purge Caches, and a new file hands
+    /// out row ids from 1 again, so an order saved for the old one must miss.
+    private var fileID: Int32 = 0
+    private let scanReader = CatalogReader()
+    private let rowReader = CatalogReader()
 
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -73,7 +86,18 @@ final class VODCatalogStore: @unchecked Sendable {
         // database is not allowed to grow its own cache without limit.
         exec("PRAGMA cache_size=-4000;")
         createSchema()
+        query("PRAGMA user_version;") { fileID = sqlite3_column_int($0, 0) }
+        if fileID == 0 {
+            fileID = Int32.random(in: 1...Int32.max)
+            exec("PRAGMA user_version=\(fileID);")
+        }
         return db
+    }
+
+    /// `reader`'s connection, or the shared one when it could not be opened.
+    private func connection(_ reader: CatalogReader) -> OpaquePointer? {
+        guard let shared = ensureOpen() else { return nil }
+        return reader.open(path: fileURL.path) ?? shared
     }
 
     private func createSchema() {
@@ -197,16 +221,24 @@ final class VODCatalogStore: @unchecked Sendable {
     }
 
     /// Prepare, bind, and call `row` for every result row.
-    private func query(_ sql: String, _ values: [Bound] = [], row: (OpaquePointer) -> Void) {
-        guard let db else { return }
+    /// `on` picks a connection other than the shared one. True when every row was read.
+    @discardableResult
+    private func query(_ sql: String, _ values: [Bound] = [], on connection: OpaquePointer? = nil,
+                       row: (OpaquePointer) -> Void) -> Bool {
+        guard let db = connection ?? self.db else { return false }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             debugLog("[VOD-CAT] prepare failed: \(String(cString: sqlite3_errmsg(db)))")
-            return
+            return false
         }
         defer { sqlite3_finalize(stmt) }
         bind(stmt, values)
-        while sqlite3_step(stmt) == SQLITE_ROW { row(stmt) }
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            row(stmt)
+            rc = sqlite3_step(stmt)
+        }
+        return rc == SQLITE_DONE
     }
 
     private func text(_ stmt: OpaquePointer, _ col: Int32) -> String? {
@@ -225,12 +257,13 @@ final class VODCatalogStore: @unchecked Sendable {
 
     private func kindCode(_ kind: VODItemType) -> String { kind == .series ? "s" : "m" }
 
-    /// Hops onto the catalog's serial queue. Every public entry point that
-    /// touches the database goes through this, so nothing runs on the main
-    /// actor (the Onn main-thread starvation rule applies here too).
-    private func offMain<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+    /// Hops onto the catalog's serial queue, or `queue`. Every public entry
+    /// point that touches the database goes through this, so nothing runs on
+    /// the main actor (the Onn main-thread starvation rule applies here too).
+    private func offMain<T: Sendable>(on queue: DispatchQueue? = nil,
+                                      _ body: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { (cont: CheckedContinuation<T, Never>) in
-            work.async { cont.resume(returning: body()) }
+            (queue ?? work).async { cont.resume(returning: body()) }
         }
     }
 
@@ -608,8 +641,10 @@ final class VODCatalogStore: @unchecked Sendable {
     /// roughly 3 MB here instead of the gigabytes the mapped item array
     /// needed. Always off the main actor.
     func buildLibrary(_ q: VODCatalogQuery) async -> VODWindowList {
-        let list = await offMain { [weak self] () -> VODWindowList in
-            guard let self, self.ensureOpen() != nil else { return VODWindowList.empty }
+        let asked = Date()
+        return await offMain(on: scanQueue) { [weak self] () -> VODWindowList in
+            guard let self, let reader = self.connection(self.scanReader) else { return VODWindowList.empty }
+            let started = Date()
             let k = self.kindCode(q.kind)
             var sql = "SELECT id, bucket FROM vod_title WHERE playlistKey = ? AND kind = ?"
             var args: [Bound] = [.text(q.playlistKey), .text(k)]
@@ -642,16 +677,86 @@ final class VODCatalogStore: @unchecked Sendable {
             var buckets: [UInt8] = []
             ids.reserveCapacity(4096)
             buckets.reserveCapacity(4096)
-            self.query(sql, args) { stmt in
+            let complete = self.query(sql, args, on: reader) { stmt in
                 ids.append(sqlite3_column_int64(stmt, 0))
                 let b = self.text(stmt, 1)?.utf8.first ?? UInt8(ascii: "#")
                 buckets.append(b)
             }
-            return VODWindowList(store: self, rowIDs: ids, buckets: buckets)
+            let list = VODWindowList(store: self, rowIDs: ids, buckets: buckets)
+            debugLog("[VOD-CAT] library built: kind=\(k) \(ids.count) titles in "
+                     + "\(Int(Date().timeIntervalSince(started) * 1000)) ms, after waiting "
+                     + "\(Int(started.timeIntervalSince(asked) * 1000)) ms")
+            // Warm the first screens so the first frame never reads on main.
+            self.loadWindow(rowIDs: ids, around: 0)
+            // Never save what an interrupted read left: it would pass for the library.
+            if complete, !ids.isEmpty, let key = self.savedKey(q) { self.saveOrder(key, list) }
+            return list
         }
-        // Warm the first screens so the first frame never reads on main.
-        if !list.isEmpty { await offMain { [weak self] in self?.loadWindow(rowIDs: list.rowIDs, around: 0) } }
-        return list
+    }
+
+    // MARK: - The saved order
+
+    /// A sweep republishes the library every few seconds; its order is written
+    /// at most this often, the newest one when the wait ends.
+    private static let saveInterval: DispatchTimeInterval = .seconds(60)
+    /// Saved orders kept on disk: both kinds, each for a few sorts.
+    private static let savedOrders = 8
+
+    private let orderDisk = LibraryOrderCache(
+        dir: AppCacheDirectory.url.appendingPathComponent("library-order"), keep: VODCatalogStore.savedOrders)
+    /// The newest order waiting to be written per key, and the keys written
+    /// less than `saveInterval` ago. Touched only on `orderQueue`.
+    private var ordersToSave: [String: VODWindowList] = [:]
+    private var restingKeys: Set<String> = []
+
+    /// `q`'s order as last built, to show while `buildLibrary` reads the
+    /// catalog again. An id is never given to another title (AUTOINCREMENT,
+    /// and `fileID` for a file made anew), so an old order can only miss new
+    /// titles or hold deleted ones. Nil when most of its first rows are gone:
+    /// the catalog was emptied and filled again.
+    func savedLibrary(_ q: VODCatalogQuery) async -> VODWindowList? {
+        await offMain(on: orderQueue) { [weak self] in
+            let started = Date()
+            guard let self, self.ensureOpen() != nil, let key = self.savedKey(q),
+                  let saved = self.orderDisk.read(key) else { return nil }
+            self.loadWindow(rowIDs: saved.ids, around: 0)
+            let first = saved.ids.prefix(Self.windowSize)
+            let present = first.filter { id in self.cachedRow(id).map { !VODWindowList.isGone($0) } ?? false }
+            guard present.count * 2 > first.count else { return nil }
+            debugLog("[VOD-CAT] saved library read: kind=\(self.kindCode(q.kind)) \(saved.ids.count) titles in "
+                     + "\(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            return VODWindowList(store: self, rowIDs: saved.ids, buckets: saved.buckets)
+        }
+    }
+
+    /// Everything that changes which titles show or their order. Nil for a
+    /// genre or the Hidden view: those are picked later, never opened first.
+    /// Call after `ensureOpen`, which sets `fileID`.
+    private func savedKey(_ q: VODCatalogQuery) -> String? {
+        guard q.genre == nil, !q.onlyHidden else { return nil }
+        let prefix = (q.kind == .series ? "series" : "movie") + "|"
+        return ["library", String(fileID), q.playlistKey, kindCode(q.kind), q.sortRaw,
+                q.hiddenGroups.sorted().joined(separator: "\u{1F}"),
+                q.hiddenTitleKeys.filter { $0.hasPrefix(prefix) }.sorted().joined(separator: "\u{1F}"),
+        ].joined(separator: "\u{1E}")
+    }
+
+    private func saveOrder(_ key: String, _ list: VODWindowList) {
+        orderQueue.async { [weak self] in
+            guard let self else { return }
+            self.ordersToSave[key] = list
+            if !self.restingKeys.contains(key) { self.writeOrder(key) }
+        }
+    }
+
+    private func writeOrder(_ key: String) {
+        guard let list = ordersToSave.removeValue(forKey: key) else {
+            restingKeys.remove(key)
+            return
+        }
+        orderDisk.write(key, ids: list.rowIDs, buckets: list.buckets)
+        restingKeys.insert(key)
+        orderQueue.asyncAfter(deadline: .now() + Self.saveInterval) { [weak self] in self?.writeOrder(key) }
     }
 
     private static func orderClause(_ sortRaw: String) -> String {
@@ -857,13 +962,19 @@ final class VODCatalogStore: @unchecked Sendable {
         cacheLock.lock()
         let want = (start..<end).map { rowIDs[$0] }.filter { rowCache[$0] == nil }
         cacheLock.unlock()
-        guard !want.isEmpty, ensureOpen() != nil else { return }
+        guard !want.isEmpty, let reader = connection(rowReader) else { return }
         var fetched: [(Int64, VODDisplayItem)] = []
         fetched.reserveCapacity(want.count)
         let sql = "SELECT id, payload FROM vod_title WHERE id IN (\(Self.placeholders(want.count)))"
-        query(sql, want.map { Bound.int($0) }) { stmt in
+        let complete = query(sql, want.map { Bound.int($0) }, on: reader) { stmt in
             guard let item = self.decodeRow(stmt, 1) else { return }
             fetched.append((sqlite3_column_int64(stmt, 0), item))
+        }
+        // A row that is gone is remembered too, or every look at it reads the
+        // database again. Only a read that finished can say so.
+        if complete, fetched.count < want.count {
+            let found = Set(fetched.map(\.0))
+            fetched += want.filter { !found.contains($0) }.map { ($0, VODWindowList.placeholder($0)) }
         }
         guard !fetched.isEmpty else { return }
         cacheLock.lock()
@@ -901,5 +1012,91 @@ final class VODCatalogStore: @unchecked Sendable {
                 self.cacheLock.unlock()
             }
         }
+    }
+
+    #if VOD_CATALOG_TESTS
+    /// Runs `body` while the shared and scan connections are held, as one long
+    /// step holds them, and the row connection too when `rows` is set.
+    func holdingConnections(rows: Bool = false, _ body: () -> Void) {
+        let held = [ensureOpen(), connection(scanReader)] + (rows ? [connection(rowReader)] : [])
+        held.forEach { sqlite3_mutex_enter(sqlite3_db_mutex($0)) }
+        body()
+        held.reversed().forEach { sqlite3_mutex_leave(sqlite3_db_mutex($0)) }
+    }
+    #endif
+}
+
+/// A read-only connection to the catalog file, opened on first use.
+private final class CatalogReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handle: OpaquePointer?
+    private var tried = false
+
+    /// Nil when the file cannot be read this way. The catalog must exist already.
+    func open(path: @autoclosure () -> String) -> OpaquePointer? {
+        lock.lock()
+        defer { lock.unlock() }
+        if tried { return handle }
+        tried = true
+        var opened: OpaquePointer?
+        // The probe matters: opening alone does not touch the file.
+        guard sqlite3_open_v2(path(), &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+              sqlite3_exec(opened, "PRAGMA temp_store=MEMORY; SELECT 1 FROM vod_title LIMIT 1;", nil, nil, nil) == SQLITE_OK else {
+            debugLog("[VOD-CAT] could not open a reading connection; using the shared one")
+            sqlite3_close(opened)
+            return nil
+        }
+        handle = opened
+        return opened
+    }
+}
+
+/// Saved library orders on disk, one file per key, the `keep` newest kept.
+/// 9 bytes a title: the row id and its rail letter.
+final class LibraryOrderCache: @unchecked Sendable {
+    private let dir: URL
+    private let keep: Int
+
+    init(dir: URL, keep: Int) {
+        self.dir = dir
+        self.keep = keep
+    }
+
+    /// The full key is stored inside the file to rule out a clash.
+    private func file(_ key: String) -> URL {
+        // FNV-1a: stable across launches, unlike Hasher.
+        let hash = key.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
+        return dir.appendingPathComponent("c" + String(hash, radix: 16) + ".bin")
+    }
+
+    /// Key length, key, ids, letters. The title count follows from the size.
+    func read(_ key: String) -> (ids: [Int64], buckets: [UInt8])? {
+        guard let data = try? Data(contentsOf: file(key)) else { return nil }
+        let header = Self.header(key)
+        guard data.starts(with: header), (data.count - header.count) % 9 == 0 else { return nil }
+        let count = (data.count - header.count) / 9
+        let ids = data.withUnsafeBytes { raw in
+            (0..<count).map { Int64(littleEndian: raw.loadUnaligned(fromByteOffset: header.count + $0 * 8, as: Int64.self)) }
+        }
+        return (ids, Array(data.suffix(count)))
+    }
+
+    func write(_ key: String, ids: [Int64], buckets: [UInt8]) {
+        guard ids.count == buckets.count else { return }
+        var out = Self.header(key)
+        ids.map(\.littleEndian).withUnsafeBytes { out.append(contentsOf: $0) }
+        out.append(contentsOf: buckets)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard (try? out.write(to: file(key), options: .atomic)) != nil,
+              let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        func modified(_ url: URL) -> Date {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        for old in files.sorted(by: { modified($0) > modified($1) }).dropFirst(keep) { try? fm.removeItem(at: old) }
+    }
+
+    private static func header(_ key: String) -> Data {
+        withUnsafeBytes(of: UInt32(key.utf8.count).littleEndian) { Data($0) } + Data(key.utf8)
     }
 }

@@ -112,6 +112,17 @@ final class VODStore: ObservableObject {
             onlyHidden: onlyHidden, sortRaw: sortRaw))
     }
 
+    /// The order `library` last built for these settings, to show until it has
+    /// built the current one. Nil when there is none worth showing.
+    func savedLibrary(kind: VODItemType, hiddenGroups: Set<String>, hiddenTitleKeys: Set<String>,
+                      genre: String?, onlyHidden: Bool, sortRaw: String) async -> VODWindowList? {
+        guard let key = catalogKey else { return nil }
+        return await catalog.savedLibrary(VODCatalogQuery(
+            playlistKey: key, kind: kind, hiddenGroups: hiddenGroups,
+            hiddenTitleKeys: hiddenTitleKeys, genre: genre,
+            onlyHidden: onlyHidden, sortRaw: sortRaw))
+    }
+
     /// Per-keystroke library search, as a database query off the main actor.
     func searchCatalog(kind: VODItemType, query: String, hiddenTitleKeys: Set<String>) async -> [VODDisplayItem] {
         guard let key = catalogKey else { return [] }
