@@ -79,7 +79,7 @@ final class VODWindowList: RandomAccessCollection, Equatable, @unchecked Sendabl
     /// Stable catalog row ids, in display order.
     let rowIDs: [Int64]
     /// ASCII rail bucket per row, parallel to `rowIDs`.
-    private let buckets: [UInt8]
+    let buckets: [UInt8]
     private weak var store: VODCatalogStore?
 
     init(store: VODCatalogStore?, rowIDs: [Int64], buckets: [UInt8]) {
@@ -125,9 +125,13 @@ final class VODWindowList: RandomAccessCollection, Equatable, @unchecked Sendabl
 
     static func == (lhs: VODWindowList, rhs: VODWindowList) -> Bool { lhs === rhs }
 
-    private static func placeholder(_ id: Int64) -> VODDisplayItem {
+    private static let gonePrefix = "catalog-gone-"
+
+    static func isGone(_ item: VODDisplayItem) -> Bool { item.id.hasPrefix(gonePrefix) }
+
+    static func placeholder(_ id: Int64) -> VODDisplayItem {
         VODDisplayItem(movie: VODMovie(
-            id: "catalog-gone-\(id)", name: "", posterURL: nil, backdropURL: nil,
+            id: gonePrefix + "\(id)", name: "", posterURL: nil, backdropURL: nil,
             rating: "", plot: "", genre: "", releaseDate: "", duration: "",
             cast: "", director: "", imdbID: "", categoryID: "", categoryName: "",
             streamURL: nil, containerExtension: "", serverID: UUID()))
