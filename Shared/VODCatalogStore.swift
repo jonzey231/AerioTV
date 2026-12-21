@@ -56,7 +56,13 @@ final class VODCatalogStore: @unchecked Sendable {
     private let scanReader = CatalogReader()
     private let rowReader = CatalogReader()
 
-    private let encoder = JSONEncoder()
+    /// Sorted, so an unchanged title encodes to the same bytes every time and
+    /// `writePage` can tell it has not changed.
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }()
     private let decoder = JSONDecoder()
 
     // MARK: - Open
@@ -123,7 +129,13 @@ final class VODCatalogStore: @unchecked Sendable {
         );
         """)
         exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_vod_title_item ON vod_title(playlistKey, kind, itemKey);")
-        exec("CREATE INDEX IF NOT EXISTS idx_vod_title_sort ON vod_title(playlistKey, kind, sortKey);")
+        // Carries every column `buildLibrary` filters, sorts and reads, so listing a
+        // library never reads the titles' own rows. `searchText` is last, so `search`
+        // reads only the rows it returns. Built once, on the first open after an
+        // update; it replaces the narrow index.
+        exec("CREATE INDEX IF NOT EXISTS idx_vod_title_list ON vod_title("
+             + "playlistKey, kind, sortKey, bucket, category, year, ratingValue, addedAt, searchText);")
+        exec("DROP INDEX IF EXISTS idx_vod_title_sort;")
         exec("CREATE INDEX IF NOT EXISTS idx_vod_title_gen ON vod_title(playlistKey, kind, generation);")
         exec("CREATE INDEX IF NOT EXISTS idx_vod_title_added ON vod_title(playlistKey, kind, addedAt);")
         exec("CREATE INDEX IF NOT EXISTS idx_vod_title_tmdb ON vod_title(playlistKey, kind, tmdbId);")
@@ -339,11 +351,23 @@ final class VODCatalogStore: @unchecked Sendable {
                 searchText = ?, payload = ?, generation = ?
             WHERE playlistKey = ? AND kind = ? AND itemKey = ? AND generation <> ?
             """
+            // Most of a refresh is titles that have not changed. Moving only their
+            // generation leaves the row's other indexes alone.
+            let confirmSQL = """
+            UPDATE vod_title SET generation = ?
+            WHERE playlistKey = ? AND kind = ? AND itemKey = ? AND generation <> ?
+                AND title IS ? AND sortKey IS ? AND bucket IS ? AND year IS ? AND ratingValue IS ?
+                AND addedAt IS ? AND category IS ? AND tmdbId IS ? AND normTitle IS ? AND cleanTitle IS ?
+                AND searchText IS ? AND payload IS ?
+            """
             var touched = 0
             self.run("BEGIN IMMEDIATE;")
             for item in items {
                 guard let values = self.rowValues(item, playlistKey: playlistKey,
                                                   kind: kind, generation: generation) else { continue }
+                self.run(confirmSQL, [.int(generation), values[0], values[1], values[2], .int(generation)]
+                         + Array(values[3..<15]))
+                if sqlite3_changes(self.db) > 0 { touched += 1; continue }
                 // Refresh an older generation's row first.
                 let updateValues = Array(values[3...]) + [values[0], values[1], values[2], .int(generation)]
                 self.run(updateSQL, updateValues)
@@ -660,8 +684,10 @@ final class VODCatalogStore: @unchecked Sendable {
                 sql += " AND itemKey IN (\(Self.placeholders(hiddenIDs.count)))"
                 args += hiddenIDs.map { Bound.text($0) }
             } else if !hiddenIDs.isEmpty {
-                sql += " AND itemKey NOT IN (\(Self.placeholders(hiddenIDs.count)))"
-                args += hiddenIDs.map { Bound.text($0) }
+                // By row id, which the list index holds; `itemKey` would read every title's row.
+                sql += " AND id NOT IN (SELECT id FROM vod_title WHERE playlistKey = ? AND kind = ? "
+                    + "AND itemKey IN (\(Self.placeholders(hiddenIDs.count))))"
+                args += [.text(q.playlistKey), .text(k)] + hiddenIDs.map { Bound.text($0) }
             }
             if !q.hiddenGroups.isEmpty {
                 let groups = Array(q.hiddenGroups.prefix(Self.maxBind))
