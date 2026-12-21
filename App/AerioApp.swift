@@ -1345,10 +1345,11 @@ final class TVLANProbe: ObservableObject {
 }
 
 // MARK: - App Entry View (Splash → Root)
-// splashFinished is @State (in-memory only), so it resets to false on every
-// cold launch (force-close + reopen or first install). When the user simply
-// backgrounds and foregrounds the app the process stays alive, @State keeps
-// its true value, and the splash is not replayed. No persistence needed.
+// RootView lays out from the first frame, under the splash, so the guide can
+// draw while the logo is up; LaunchSplash (SplashView.swift) ends the splash
+// as soon as there is something to look at, or after 2.8 s at most. Its
+// release is process-wide: backgrounding and foregrounding, or a second
+// scene, never replays it.
 struct AppEntryView: View {
     #if DEBUG
     /// `-AerioFadeProbeURL <url>`: see the body comment.
@@ -1359,7 +1360,7 @@ struct AppEntryView: View {
         return URL(string: args[i + 1])
     }
     #endif
-    @State private var splashFinished = false
+    @ObservedObject private var splash = LaunchSplash.shared
     @Environment(\.modelContext) private var modelContext
     // Observes appearance mode so `.preferredColorScheme` re-resolves live
     // when the user flips Dark / Light / System (or an iCloud sync applies it).
@@ -1389,30 +1390,41 @@ struct AppEntryView: View {
                     userAgent: nil,
                     overrideURL: probeURL
                 )
-            } else if splashFinished {
-                RootView()
-                    .transition(.opacity)
             } else {
-                SplashView(isFinished: $splashFinished)
-                    .transition(.opacity)
+                RootView()
+                launchCover
             }
             #else
-            if splashFinished {
-                RootView()
-                    .transition(.opacity)
-            } else {
-                SplashView(isFinished: $splashFinished)
-                    .transition(.opacity)
-            }
+            RootView()
+            launchCover
             #endif
         }
-        .animation(.easeIn(duration: 0.3), value: splashFinished)
+        .animation(.easeOut(duration: LaunchSplash.fade), value: splash.released)
         // Resolved appearance mode: .dark / .light, or nil for System (follow OS).
         // Player chrome and video scrims stay dark independently via their own
         // `.environment(\.colorScheme, .dark)` overrides.
         .preferredColorScheme(theme.resolvedColorScheme)
         .onAppear {
+            #if DEBUG
+            if Self.fadeProbeURL != nil {
+                LaunchSplash.release("debug fade probe")
+                return
+            }
+            #endif
+            LaunchSplash.shared.start()
             kickoffSplashTimePreload()
+        }
+    }
+
+    /// The same splash inside the app's window, under LaunchSplash's own
+    /// window: it covers the first frames before that window is up, and the
+    /// whole launch if no scene could take one.
+    @ViewBuilder
+    private var launchCover: some View {
+        if !splash.released {
+            SplashView()
+                .transition(.opacity)
+                .zIndex(1)
         }
     }
 
@@ -1600,6 +1612,9 @@ struct RootView: View {
                     && !SettingsDeepLink.shared.isAutomatedLaunch
                     && WhatsNewStore.shouldShow(isExistingUser: isExistingUser) {
                     Task { @MainActor in
+                        // RootView now lays out under the launch splash: the
+                        // 0.6 s counts from the splash's release, not mount.
+                        while !LaunchSplash.shared.released { try? await Task.sleep(nanoseconds: 100_000_000) }
                         try? await Task.sleep(nanoseconds: 600_000_000)
                         // What's New waits for the launch PIN gate (security fix 2026-11-12).
                         while ProfileManager.shared.launchLocked { try? await Task.sleep(nanoseconds: 500_000_000) }

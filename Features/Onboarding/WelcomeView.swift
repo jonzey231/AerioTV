@@ -162,6 +162,8 @@ struct WelcomeView: View {
                 if !shown { Task { @MainActor in await afterConnect() } }
             }
             .onAppear {
+                // The first screen is Welcome, not the guide: end the launch splash.
+                LaunchSplash.release("welcome screen")
                 if WelcomeSyncChain.consumeReturnedFromChoice() {
                     debugLog("[SYNC] welcome: back from the setup prompt, selections kept")
                 }

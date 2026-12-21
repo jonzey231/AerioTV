@@ -1583,20 +1583,25 @@ struct ChannelListView: View {
             },
             actionTitle: "Show All Channels"
         )
+        .onAppear { LaunchSplash.release("Live TV notice: empty group") }
     }
 
     @ViewBuilder
     private var bodyContent: some View {
+        // Every notice here but the loading one ends the launch splash: it is
+        // what the person needs to see (the loading notice is not).
         if servers.isEmpty {
             EmptyStateView(
                 icon: "antenna.radiowaves.left.and.right",
                 title: "No Servers",
                 message: "Add a server in Settings to browse Live TV channels."
             )
+            .onAppear { LaunchSplash.release("Live TV notice: no servers") }
         } else if channelStore.isLoading && channelStore.channels.isEmpty {
             LoadingView(message: "Loading channels…")
         } else if let error = channelStore.error, channelStore.channels.isEmpty {
             errorView(error)
+                .onAppear { LaunchSplash.release("Live TV notice: connection error") }
         } else if channelStore.channels.isEmpty {
             EmptyStateView(
                 icon: "tv",
@@ -1605,6 +1610,7 @@ struct ChannelListView: View {
                 action: { Task { await channelStore.forceRefresh(servers: servers, modelContext: modelContext) } },
                 actionTitle: "Refresh"
             )
+            .onAppear { LaunchSplash.release("Live TV notice: no channels") }
         } else if showGuideView || Self.guideOnlyPlatform {
             // v1.6.13.x: Outer VStack with a 0-height GHOST CAPTURE
             // POINT as its first child, then the actual padded VStack
@@ -2153,6 +2159,7 @@ struct ChannelListView: View {
                                 fetchUpcoming: makeFetchUpcoming(for: item)
                             )
                             .padding(.horizontal, 24)
+                            .onAppear { LaunchSplash.release("channel list rows drawn") }
                             // Bind each row to `focusedGuideRowID`.
                             // Normally the focus engine drives the
                             // binding (D-pad moves focus among
@@ -3407,6 +3414,7 @@ struct ChannelListView: View {
             .padding(.vertical, sizeClass == .regular ? 5 : 3)
             .padding(.horizontal, sizeClass == .regular ? 24 : 16)
             .id(item.id)
+            .onAppear { LaunchSplash.release("channel list rows drawn") }
         }
         if searching && !(filteredChannels.isEmpty && programHits.isEmpty && !programHitsPending) {
             LiveProgramSearchSection(

@@ -70,6 +70,8 @@ final class DispatcharrKeyPromptModel: ObservableObject {
     /// "Sign in to Dispatcharr" form, the server-change line only when it is held.
     func presentProfileSignIn(_ playlistID: String, _ profile: DispatcharrProfile) {
         debugLog("[AUTH] sign-in form opened for profile \(profile.id.prefix(8))")
+        // The held sign-in form needs the person: never behind the launch splash.
+        LaunchSplash.release("held sign-in form")
         presentHosted(attempt: 0) { close in
             AnyView(KeySignInView(playlistID: playlistID, heldProfile: profile, onClose: close, onSignedIn: close))
         }
@@ -155,6 +157,8 @@ final class DispatcharrKeyPromptModel: ObservableObject {
         shown = alert
         shownPrompt = p
         debugLog("[AUTH] Sign-in not accepted prompt shown for \(p.playlistID.prefix(8))")
+        // The person must act on it: never behind the launch splash.
+        LaunchSplash.release("held sign-in prompt")
         top.present(alert, animated: true)
         watch(p, alert)
     }

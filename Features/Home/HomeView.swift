@@ -5558,6 +5558,14 @@ struct MainTabView: View {
         guard !showInitialEPGLoading else { return }
         guard !allServers.isEmpty else { return }
         guard channelStore.channels.isEmpty else { return }
+        // MainTabView now lays out under the launch splash. The loading cover
+        // waits for the splash to end (tried again on release), so channels
+        // that arrive under the splash skip it, as before when they were
+        // there by the time the splash ended.
+        guard LaunchSplash.shared.released else {
+            debugLog("🔶 Initial sync, launch splash still up, loading cover waits for it")
+            return
+        }
         // The onboarding cover is presented from RootView. A second
         // fullScreenCover from here while the Welcome chain holds it tore the
         // onboarding cover down and rebuilt WelcomeView fresh, so the chain
@@ -8244,6 +8252,10 @@ struct MainTabView: View {
                 debugLog("🔗 MainTabView.onAppear: pending Settings deep link → Settings tab")
                 selectedTab = .settings
             }
+            // The first screen is another tab, not the guide: end the launch splash.
+            if selectedTab != .liveTV {
+                LaunchSplash.release("first tab is \(selectedTab.rawValue)")
+            }
             configureTabBarAppearance()
             tryShowInitialLoading()
             #if os(tvOS)
@@ -8278,6 +8290,15 @@ struct MainTabView: View {
         .onChange(of: initialSyncKey) { _, _ in tryDismissInitialLoading() }
         .onReceive(OnboardingHold.shared.$holding.removeDuplicates()) { holding in
             if !holding { tryShowInitialLoading() }
+        }
+        // The loading cover waited for the launch splash (tryShowInitialLoading).
+        .onReceive(LaunchSplash.shared.$released.removeDuplicates()) { released in
+            if released { tryShowInitialLoading() }
+        }
+        // A link that lands on another tab during launch (Settings, On
+        // Demand, a Top Shelf item) is the first screen: end the splash.
+        .onChange(of: selectedTab) { _, tab in
+            if tab != .liveTV { LaunchSplash.release("link opened tab \(tab.rawValue)") }
         }
         // v1.6.13 (GH #8): auto-resume the last-played channel into
         // the corner mini-player as soon as the channel list is
