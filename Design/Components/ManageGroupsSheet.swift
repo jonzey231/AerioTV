@@ -522,6 +522,7 @@ struct ManageGroupsSheet: View {
     #if os(tvOS)
     // MARK: tvOS layout - custom focus-styled rows (no system white highlight)
     private var tvGroupList: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(instructionText)
@@ -636,6 +637,15 @@ struct ManageGroupsSheet: View {
             }
             .padding(.vertical, 16)
         }
+        // Focus stays on the grabbed row while it moves, so the focus engine
+        // never scrolls for it: a row moved past the edge of the list went
+        // off screen. Follow it on every move (rows carry the ForEach ids).
+        .onChange(of: manualOrder) { _, _ in
+            guard let grabbed = grabbedGroup else { return }
+            withAnimation(.easeOut(duration: 0.15)) {
+                proxy.scrollTo(grabbed, anchor: .center)
+            }
+        }
         // Belt and braces (Roman via Discord, trace 2026-09-06 00:57): the
         // grabbed row's overlay did not see the Up press and the focus
         // engine moved focus instead. A move command that reaches the list
@@ -648,6 +658,7 @@ struct ManageGroupsSheet: View {
             case .down: moveGrabbed(.down)
             default: break
             }
+        }
         }
     }
 
