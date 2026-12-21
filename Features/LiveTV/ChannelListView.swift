@@ -3261,23 +3261,10 @@ struct ChannelListView: View {
                 }.map { $0.element }
             }
         }
-        // Group ordering: when a non-default group order is chosen in
-        // Manage Groups (A-Z or Manual), reorder channels so they are
-        // grouped by that order. This is a STABLE re-sort, so the channel
-        // sort applied above (number / name / favorites) is preserved as
-        // the within-group order. Default group order leaves the global
-        // channel sort untouched (pre-existing behavior). Drives both the
-        // list and the guide, which both render `filteredChannels`.
-        if !preservesOrder, (GroupSortMode(rawValue: groupSortMode) ?? .default) != .default {
-            let ordered = GroupOrderStore.displayOrder(channelStore.orderedGroups, mode: groupSortMode, order: groupOrder)
-            let rank = Dictionary(ordered.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
-            result = result.enumerated().sorted { lhs, rhs in
-                let rl = rank[lhs.element.group] ?? Int.max
-                let rr = rank[rhs.element.group] ?? Int.max
-                if rl != rr { return rl < rr }
-                return lhs.offset < rhs.offset
-            }.map { $0.element }
-        }
+        // The group order (A-Z or Manual in Manage Groups) arranges the group
+        // list only. The channels keep the channel sort above: grouping All
+        // Channels by group order moved whole groups (Sports, 100-115) behind
+        // higher-numbered groups, so they read as missing (2026-12-21).
         debugLog("[GROUP] filter group=\(Self.groupTitle(selectedGroup)) raw=\(channelStore.channels.count) rows=\(result.count) first=\(result.first?.name ?? "none")")
         #if os(iOS)
         // Search runs on the group's sorted rows, so name and number matches
