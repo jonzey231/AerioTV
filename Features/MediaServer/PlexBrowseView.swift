@@ -49,7 +49,7 @@ struct PlexBrowseView: View {
                 }
                 RequestSearchRow(kind: kind, query: query)
                 if m.libraryLoaded && library.isEmpty {
-                    Text("Nothing from Plex is shown here. Check which libraries are chosen in Settings, Media Server.")
+                    Text(MediaServerCopy.nothingHere)
                         .foregroundStyle(.secondary)
                         .padding(msEdge)
                 }
@@ -58,7 +58,7 @@ struct PlexBrowseView: View {
         }
         .overlay(alignment: .top) { MSReadyBanner() }
         #if os(iOS)
-        .searchable(text: $query, prompt: kind == .movies ? "Search Plex Movies" : "Search Plex Shows")
+        .searchable(text: $query, prompt: MediaServerCopy.search(movies: kind == .movies))
         #endif
         .task {
             await m.loadLibraryIfNeeded()
@@ -89,7 +89,7 @@ struct PlexBrowseView: View {
                 Button {
                     playing = PlexPlayTarget(item: entry.item, startMs: entry.item.viewOffsetMs)
                 } label: {
-                    MSPosterCard(imageURL: m.plexPoster(entry.thumb), headers: m.plexImageHeaders,
+                    MSPosterCard(imageURL: m.plexPoster(entry.thumb), headers: m.serverImageHeaders(m.plexPoster(entry.thumb)),
                                  title: entry.title, subtitle: entry.subtitle, note: SourceBadge.of(onPlex: true, inPlaylist: false),
                                  progress: entry.progress)
                 }
@@ -100,7 +100,7 @@ struct PlexBrowseView: View {
                         playing = PlexPlayTarget(item: entry.item, startMs: entry.item.viewOffsetMs)
                     }
                     if entry.item.viewOffsetMs > 0 {
-                        Button(ContinueLabels.fromBeginning(server: true, named: true)) {
+                        Button(ContinueLabels.fromBeginning(server: entry.serverName, named: true)) {
                             playing = PlexPlayTarget(item: entry.item, startMs: 0)
                         }
                     }
@@ -132,12 +132,12 @@ struct PlexBrowseView: View {
     }
 
     private func showItem(for entry: PlexContinueEntry) -> ServerItem {
-        m.plexShows.first { $0.ratingKey == entry.item.showKey } ?? entry.item
+        entry.item.showKey.flatMap { m.library.find($0, isMovie: false) } ?? entry.item
     }
 
     private func posterButton(_ item: ServerItem) -> some View {
         Button { detail = item } label: {
-            MSPosterCard(imageURL: m.plexPoster(item.thumb), headers: m.plexImageHeaders,
+            MSPosterCard(imageURL: m.plexPoster(item.thumb), headers: m.serverImageHeaders(m.plexPoster(item.thumb)),
                          title: item.title, subtitle: item.year.map(String.init),
                          note: SourceBadge.of(onPlex: true, inPlaylist: false))
         }
@@ -156,32 +156,43 @@ struct PlexDetailView: View {
     @State private var playlistCopy: VODDisplayItem?
     @ObservedObject private var m = MediaServerManager.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var episodes: [ServerItem] = []
+    /// Each server's episodes of the show, by that server's key for it.
+    @State private var episodesOf: [String: [ServerItem]] = [:]
     @State private var playing: PlexPlayTarget?
     @State private var seerrDetail: SeerrDetail?
     @State private var requestNote: String?
     @FocusState private var firstFocused: Bool
 
     private var isShow: Bool { item.type == .show }
+    private var episodes: [ServerItem] { episodesOf[item.ratingKey] ?? [] }
     private var next: (item: ServerItem, resuming: Bool)? { PlexNextEpisode.pick(episodes) }
+    /// This title on every server that has it, in the order servers are offered. This page's own is
+    /// the one read in full.
+    private var copies: [ServerItem] { m.copies(of: item).map { $0.ratingKey == item.ratingKey ? item : $0 } }
+
+    private static func resumes(_ movie: ServerItem) -> Bool { movie.viewOffsetMs > 0 && movie.viewCount == 0 }
 
     /// A movie part way through, or the show's next episode part way through.
     private var resuming: Bool {
-        isShow ? next?.resuming == true : item.viewOffsetMs > 0 && item.viewCount == 0
+        isShow ? next?.resuming == true : Self.resumes(item)
     }
 
     private var plays: [DetailPlay] {
         var list: [DetailPlay] = []
-        if !isShow {
-            list.append(DetailPlay(
-                label: resuming ? "Resume from \(DetailCopy.server)" : "Play from \(DetailCopy.server)",
-                detail: resuming ? DetailCopy.timeLeft(positionMs: item.viewOffsetMs, durationMs: item.durationMs) : nil,
-                progress: resuming ? DetailCopy.progress(positionMs: item.viewOffsetMs, durationMs: item.durationMs) : nil
-            ) { playing = PlexPlayTarget(item: item, startMs: resuming ? item.viewOffsetMs : 0) })
-        } else if let n = next {
-            list.append(DetailPlay(
-                label: "\(n.resuming ? "Resume" : "Play") S\(n.item.season ?? 0) E\(n.item.episode ?? 0) from \(DetailCopy.server)"
-            ) { playing = PlexPlayTarget(item: n.item, startMs: n.item.viewOffsetMs) })
+        for copy in copies {
+            let server = ServerRef.label(of: copy.ratingKey)
+            if !isShow {
+                let resuming = Self.resumes(copy)
+                list.append(DetailPlay(
+                    label: resuming ? "Resume from \(server)" : "Play from \(server)",
+                    detail: resuming ? DetailCopy.timeLeft(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil,
+                    progress: resuming ? DetailCopy.progress(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil
+                ) { playing = PlexPlayTarget(item: copy, startMs: resuming ? copy.viewOffsetMs : 0) })
+            } else if let n = PlexNextEpisode.pick(episodesOf[copy.ratingKey] ?? []) {
+                list.append(DetailPlay(
+                    label: "\(n.resuming ? "Resume" : "Play") S\(n.item.season ?? 0) E\(n.item.episode ?? 0) from \(server)"
+                ) { playing = PlexPlayTarget(item: n.item, startMs: n.item.viewOffsetMs) })
+            }
         }
         if let copy = playlistCopy {
             list.append(DetailPlay(label: "Play from Playlist") {
@@ -199,6 +210,15 @@ struct PlexDetailView: View {
                 dismiss()
                 playlist?.open(copy)
             })
+        }
+        if isShow {
+            // The list below shows one server's episodes; the others are a press away.
+            for copy in copies where copy.ratingKey != item.ratingKey {
+                list.append(DetailAction(label: "Episodes on \(ServerRef.label(of: copy.ratingKey))", icon: .episodes, tvRow: true) {
+                    item = copy
+                    Task { await loadFull() }
+                })
+            }
         }
         if m.mayRequest, isShow, let d = seerrDetail, d.seasons.contains(where: { $0.requestable }) {
             list.append(DetailAction(label: "Request Missing Seasons", icon: .request, accent: true, tvRow: true) {
@@ -245,7 +265,7 @@ struct PlexDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 DetailHeader(
-                    art: DetailArt(url: m.plexPoster(item.thumb, width: 600), headers: m.plexImageHeaders),
+                    art: DetailArt(url: m.plexPoster(item.thumb, width: 600), headers: m.serverImageHeaders(m.plexPoster(item.thumb, width: 600))),
                     title: item.title, meta: meta, rating: nil, plot: item.summary,
                     badges: [DetailCopy.sourceBadge(onServer: true, inPlaylist: playlistCopy != nil)],
                     plays: plays, status: nil, actions: actions, firstFocus: $firstFocused)
@@ -301,18 +321,38 @@ struct PlexDetailView: View {
     }
 
     private func load() async {
-        if let full = await m.fullItem(item.ratingKey) {
-            var merged = full
-            if merged.tmdbId == nil { merged.tmdbId = item.tmdbId }
-            item = merged
+        async let others: Void = loadOtherEpisodes()
+        await loadFull()
+        if isShow {
+            let show = item
+            episodesOf[show.ratingKey] = await m.episodes(of: show)
         }
-        if isShow { episodes = await m.episodes(of: item) }
         if autoPlay, !autoPlayed, let n = next {
             autoPlayed = true
             playing = PlexPlayTarget(item: n.item, startMs: n.item.viewOffsetMs)
         }
         if m.seerrConnected, let id = item.tmdbId.flatMap(Int.init) {
             seerrDetail = await m.detail(tmdbId: id, isMovie: !isShow)
+        }
+        await others
+    }
+
+    private func loadFull() async {
+        let shown = item
+        // Another server's copy may have been picked while this one answered.
+        guard var full = await m.fullItem(shown.ratingKey), item.ratingKey == shown.ratingKey else { return }
+        if full.tmdbId == nil { full.tmdbId = shown.tmdbId }
+        item = full
+    }
+
+    /// The show's episodes on the other servers, all asked at once.
+    private func loadOtherEpisodes() async {
+        guard isShow else { return }
+        let manager = m
+        let shows = copies.filter { $0.ratingKey != item.ratingKey }
+        await withTaskGroup(of: (String, [ServerItem]).self) { group in
+            for show in shows { group.addTask { (show.ratingKey, await manager.episodes(of: show)) } }
+            for await (key, found) in group { episodesOf[key] = found }
         }
     }
 

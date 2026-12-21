@@ -118,6 +118,8 @@ Categories (the "Key" column below is the v1 key name; in v2 the category name i
 | `app.molinete.aerio.collections` | Channel Collections (named channel sets shown as Live TV filter pills) | Yes | On | Exists on both platforms (Apple ChannelCollectionsStore in Features/Home/FavoritesStore.swift, Android `channel_collections` in AppPreferences); device-local today on both |
 | `app.molinete.aerio.profiles` | Profile roster (written by Admin and Standard profiles, section 4.12) | Yes | On | Device pickers (section 5) |
 | `tmdbKey` (v3 only, no v1 key) | TMDB API key (section 4.13) | Yes | On, no Sync Categories row | Owner exception (2026-11-13): the one secret synced here, so a user's key reaches all their devices |
+| `mediaServers` (v3 only, no v1 key) | Plex, Emby and Seerr setup, plus each profile's Plex sign-in (section 4.14) | Yes | On, no Sync Categories row | Setup from the base user only; the sign-in part is sealed at rest |
+| `mediaServerAccounts` (v3 only, no v1 key) | Each profile's sign-ins to servers other than Plex, today Emby (section 4.15) | Yes | On, no Sync Categories row | Its own category so an app that predates it never stores the token; sealed at rest |
 
 Device-local, never synced here (nor through iCloud or Drive), and why:
 - Kept Live / background Radio auto-start: tied to one device's power and network.
@@ -705,6 +707,66 @@ Row: `[userId:int, username:string, displayName:string(max 40 B), pinType:"none"
 - Devices never keep the key in plain text in their saved server copies (section 6.2); change
   detection uses a SHA-256 digest. A write sends only the key itself or `""`, never a digest or an
   encrypted form.
+
+### 4.14 mediaServers (Media Server Integration)
+```json
+{"plex":{"serverId":"0a1b2c","serverName":"Home","libraries":["1","2"],"changedAt":1761700000},
+ "emby":{"serverId":"8d3c2f6a9b1e4c7d","serverName":"Home Emby","libraries":["lib-tv"],"changedAt":1761700050},
+ "seerr":{"url":"https://requests.example.com","changedAt":1761700100},
+ "seerrSignIn":{"kind":"Emby","changedAt":1761700100}}
+```
+- `emby` is the Emby server and library choice, like `plex`. `seerrSignIn.kind` says which sign-in
+  the request server takes, `"Plex"` or `"Emby"`; absent means Plex (written before Emby). A writer
+  gives `seerr` and `seerrSignIn` the same `changedAt`; a `seerrSignIn` older than `seerr` was
+  written for an earlier request server, by an app that does not write kinds, and reads as absent. A device
+  that receives `"Emby"` never signs in to it with Plex: it keeps the address and asks for the Emby
+  password, unless the Emby sign-in (section 4.15) brings the request server's session.
+- "Notify Me When Ready" and playlist reporting are per device and are not part of this category. A
+  copy written by an earlier build may still hold them as `notifyReady` and `playlistWatch`; they
+  are kept like any unknown part and not applied.
+- For any platform that adds the feature. A client without it keeps the category as it keeps any
+  category it does not know.
+- The setup parts hold no tokens, passwords or sessions. A profile's own Plex sign-in rides beside
+  them as the `plexAccount` part, its token sealed at rest; other sign-ins use section 4.15. A
+  device that has no sign-in shows "Sign in to finish".
+- Every part is optional. `libraries` absent = all of the server's libraries. `changedAt` is Unix
+  seconds; 0 = set up before the client recorded changes.
+- A disconnect is written as `{"removed":true,"changedAt":N}` and stays, so an older copy cannot
+  bring the server back. A client that receives it signs out of that server.
+- Merge: part by part, the later `changedAt` wins. This replaces section 6.1 for this category. A
+  writer keeps the parts and fields it does not know.
+- Written and read by the BASE (signed-in) profile's session only. A device with nothing set up
+  never creates the category, and receiving it causes no call to a media server before a sign-in.
+- Google Drive (Android): the same object is `data` in its own file, `media_servers.v1.json`, which
+  older apps never open. With the Credentials item on, that file also carries the Plex sign-in as
+  `plexSignIn`. Other servers' sign-ins are in a second file, `media_server_accounts.v1.json`
+  (`{"v":1,"embySignIn":{...}}`, the fields of section 4.15 without `changedAt`), written only with
+  Credentials on and only for the default profile, so apps from before it never open or rewrite it.
+  Both files keep top-level fields a writer does not know. A sign-in taken from Drive counts as the
+  oldest change, so any Dispatcharr Sync copy wins.
+
+### 4.15 mediaServerAccounts (Media Server Integration)
+```json
+{"embyAccount":{"token":"...","userId":"u1","userName":"alex","serverId":"8d3c2f6a9b1e4c7d",
+  "serverName":"Home Emby","address":"http://192.168.1.20:8096","libraries":["lib-tv"],
+  "seerrSession":"...","changedAt":1761700200}}
+```
+- Each profile writes its own, under its own user, like `plexAccount`. When separate accounts per
+  profile are off, only the base user's is taken.
+- A sign-in, so a category of its own: an app that predates it never applies it, and never copies it
+  into its own shared setup or Drive file. Such an app may still keep it unsealed in its raw copy of
+  the whole bucket, as apps from before `mediaServers` sealing do with `plexAccount`. `token`,
+  `address` and `seerrSession` are sealed at rest here; a device that cannot seal leaves the
+  category out of its saved copy rather than writing it plain.
+- `seerrSession` is present only when the request server signed in with Emby. It lets another
+  device use the request server without asking for the Emby password; when it ends, that device
+  asks.
+- A sign-out is `{"removed":true,"changedAt":N}`. The later `changedAt` wins; taking a sign-in makes
+  no call to any server.
+
+- Apple: the default profile's sign-in also goes to iCloud Keychain, as an item of its own
+  (`mediaServer.iCloudEmbySignIn.v1`), only while credential sync is on. A saved copy holds only the
+  digests of `token`, `address` and `seerrSession`; the values are in this device's Keychain.
 
 ## 5. Profiles flow
 

@@ -855,8 +855,9 @@ struct MoviesView: View {
             .onChange(of: hasLoadedLibrary) { _, loaded in if loaded { enrichArt() } }
             .onChange(of: TMDBArtCache.shared.version) { _, _ in heroPages = heroPages.map { applyBackdrop($0) } }
             .onChange(of: watchlistKey) { _, _ in refreshWatchlistItems() }
-            .task { await MediaServerManager.shared.refreshPlexWatchlist() }
+            .task { await MediaServerManager.shared.refreshWatchlists() }
             .onReceive(MediaServerManager.shared.$plexWatch) { _ in adoptPlexWatchlist() }
+            .onReceive(MediaServerManager.shared.$serverWatch.dropFirst()) { _ in adoptPlexWatchlist() }
             .onChange(of: libraryCount) { _, _ in adoptPlexWatchlist() }
             .onChange(of: dispatcharrHeadersKey) { _, _ in refreshDispatcharrHeaders() }
             .onAppear {
@@ -1475,7 +1476,7 @@ struct MoviesView: View {
     private func plexTitle(of entry: PlexContinueEntry) -> ServerItem {
         guard entry.isShow else { return entry.item }
         let key = entry.item.showKey ?? entry.item.ratingKey
-        return MediaServerManager.shared.plexShows.first { $0.ratingKey == key }
+        return MediaServerManager.shared.library.find(key, isMovie: false)
             ?? ServerItem(ratingKey: key, type: .show, title: entry.title, year: nil, thumb: entry.thumb,
                           summary: nil, partKey: nil, season: nil, episode: nil)
     }
@@ -1526,7 +1527,7 @@ struct MoviesView: View {
                 let item = plexStandIn(entry)
                 guard listed.insert(item.id).inserted else { continue }
                 fromPlex.append(MoviesHeroPage(item: item, progress: nil, plex: entry,
-                                               artHeaders: MediaServerManager.shared.plexImageHeaders))
+                                               artHeaders: MediaServerManager.shared.serverImageHeaders(item.posterURL)))
             }
         }
         let resumes = Array((local + fromPlex).prefix(12))
@@ -1641,7 +1642,7 @@ struct MoviesView: View {
     }
 
     private var plexCardsKey: String {
-        "\(plexLibraryTick)|\(vodStore.catalogRevision)|\(vodStore.catalogKey ?? "")|\(mediaSubTab != nil)|\(MediaServerManager.shared.plexConnected)"
+        "\(plexLibraryTick)|\(vodStore.catalogRevision)|\(vodStore.catalogKey ?? "")|\(mediaSubTab != nil)|\(MediaServerManager.shared.serverConnected)"
     }
 
     /// The Plex-only tiles join the library's own order only unfiltered: they carry no genre and
@@ -1658,7 +1659,7 @@ struct MoviesView: View {
     /// beside a playlist with views up: with no playlist, the Plex library is the page itself.
     private func loadPlexCards() async {
         let m = MediaServerManager.shared
-        guard m.plexConnected, mediaSubTab != nil else {
+        guard m.serverConnected, mediaSubTab != nil else {
             if !plexCards.isEmpty { plexCards = [] }
             return
         }
@@ -2138,8 +2139,8 @@ struct MoviesView: View {
     @ViewBuilder private func gridPoster(_ item: VODDisplayItem, width: CGFloat? = nil) -> some View {
         if PlexCards.isCard(item) {
             Button { requestServerPage = PlexCards.item(of: item) } label: {
-                // Plex's art, with Plex's headers: never the playlist server's.
-                VODPosterCard(item: item, headers: MediaServerManager.shared.plexImageHeaders, badge: searchBadge(item))
+                // The media server's art, with its own headers: never the playlist server's.
+                VODPosterCard(item: item, headers: MediaServerManager.shared.serverImageHeaders(item.posterURL), badge: searchBadge(item))
                     .frame(width: width)
             }
         } else if RequestCards.isCard(item) {
@@ -3958,12 +3959,12 @@ struct MoviesView: View {
     private func continueMenu(_ page: MoviesHeroPage, named: Bool) -> some View {
         Button { heroDetails(page) } label: { Label("Details", systemImage: "info.circle") }
         Button { heroPrimary(page) } label: {
-            Label(ContinueLabels.play(server: page.playsOnPlex, resuming: page.hasProgress, named: named),
+            Label(ContinueLabels.play(server: page.serverName, resuming: page.hasProgress, named: named),
                   systemImage: "play.fill")
         }
         if page.hasProgress {
             Button { heroFromStart(page) } label: {
-                Label(ContinueLabels.fromBeginning(server: page.playsOnPlex, named: named), systemImage: "gobackward")
+                Label(ContinueLabels.fromBeginning(server: page.serverName, named: named), systemImage: "gobackward")
             }
         }
         if !page.plexOnly {
@@ -4294,6 +4295,8 @@ struct MoviesHeroPage: Identifiable {
     var plexOnly: Bool { plex != nil && item.serverID == MoviesHeroPage.plexStandIn }
     /// Plays through Plex: a title only Plex has, and a show's episode, which is Plex's own.
     var playsOnPlex: Bool { plex != nil && (plexOnly || plex?.isShow == true) }
+    /// The server it plays from; nil when it plays from the playlist.
+    var serverName: String? { playsOnPlex ? plex?.serverName : nil }
     /// The serverID carried by stand-ins for the server's own titles.
     static let plexStandIn = UUID(uuidString: ServerOnlyMarks.standInServerID)!
 }

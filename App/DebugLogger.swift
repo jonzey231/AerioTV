@@ -228,11 +228,12 @@ final class DebugLogger: @unchecked Sendable {
     /// in `error.localizedDescription`). Covers the three schemes the
     /// app uses: `Authorization: Bearer …` (Dispatcharr JWT),
     /// `Authorization: ApiKey …` / `X-API-Key: …` (Dispatcharr API
-    /// key), and `X-Plex-Token: …` (Plex). Header value is bounded by
+    /// key), `X-Plex-Token: …` (Plex), and `X-Emby-Token: …` and
+    /// `X-Connect-UserToken: …` (Emby). Header value is bounded by
     /// whitespace, comma, semicolon, or quote so we don't eat past
     /// the value.
     private static let authHeaderRegex = try! NSRegularExpression(
-        pattern: #"(?i)(Authorization|X-API-Key|X-Plex-Token):\s*([^\s,;"]+)"#)
+        pattern: #"(?i)(Authorization|X-API-Key|X-Plex-Token|X-Emby-Token|X-Connect-UserToken):\s*([^\s,;"]+)"#)
     /// Emby/Jellyfin "Token=..." fragment inside
     /// `X-Emby-Authorization: MediaBrowser Client="…", Token="…"`.
     /// Separate from `authHeaderRegex` because the token sits inside

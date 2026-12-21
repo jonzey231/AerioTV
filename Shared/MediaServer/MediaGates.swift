@@ -58,15 +58,16 @@ enum PlaySourceLabel {
 /// What a Continue Watching entry's actions say. With a media server or request server set up
 /// (`named`) each one says where it plays from; without one there is only the playlist to name.
 enum ContinueLabels {
-    static func play(server: Bool, resuming: Bool, named: Bool) -> String {
+    /// `server` is the name of the server it plays from; nil for the playlist's own copy.
+    static func play(server: String?, resuming: Bool, named: Bool) -> String {
         let verb = resuming ? "Resume" : "Play"
-        if server { return "\(verb) from Plex" }
+        if let server { return "\(verb) from \(server)" }
         return named ? "\(verb) from Playlist" : verb
     }
 
     /// The start-over action, named the same way.
-    static func fromBeginning(server: Bool, named: Bool) -> String {
-        if server { return "Play from Beginning on Plex" }
+    static func fromBeginning(server: String?, named: Bool) -> String {
+        if let server { return "Play from Beginning on \(server)" }
         return named ? "Play from Beginning in Playlist" : "Play from Beginning"
     }
 }

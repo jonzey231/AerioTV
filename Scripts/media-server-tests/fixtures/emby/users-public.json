@@ -1,0 +1,20 @@
+[
+  {
+    "Name": "alex",
+    "ServerId": "8d3c2f6a9b1e4c7d",
+    "Id": "user-1",
+    "PrimaryImageTag": "img-u1",
+    "HasPassword": true,
+    "HasConfiguredPassword": true,
+    "LastLoginDate": "2026-12-01T19:20:00.0000000Z",
+    "LastActivityDate": "2026-12-19T21:05:00.0000000Z",
+    "PrimaryImageAspectRatio": 1.0
+  },
+  {
+    "Name": "kids",
+    "ServerId": "8d3c2f6a9b1e4c7d",
+    "Id": "user-2",
+    "HasPassword": false,
+    "HasConfiguredPassword": false
+  }
+]

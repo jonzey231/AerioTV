@@ -59,7 +59,7 @@ final class PlexPlaybackController: ObservableObject {
                 await self?.tick()
             }
         }
-        intro = await MediaServerManager.shared.session()?.introMarker(item.ratingKey)
+        intro = await MediaServerManager.shared.session(for: item.ratingKey)?.introMarker(item.ratingKey)
     }
 
     func skipIntro() {
@@ -105,7 +105,7 @@ final class PlexPlaybackController: ObservableObject {
         let manager = MediaServerManager.shared
         guard let source = await manager.playbackSource(for: item, transcode: transcode, sessionId: sessionId,
                                                   maxKbps: quality.maxKbps ?? 20_000) else {
-            failure = "Plex could not be reached. Check that the server is on and try again."
+            failure = "\(ServerRef.label(of: item.ratingKey)) could not be reached. Check that the server is on and try again."
             starting = false
             return
         }
@@ -144,14 +144,14 @@ final class PlexPlaybackController: ObservableObject {
     private func failed(domain: String, http: Int) {
         // A network failure is not a format failure: only the second is fixed by converting.
         let cannotPlayHere = domain != NSURLErrorDomain
-        switch MediaServerManager.shared.currentSession?.fixFor(cannotPlayHere: cannotPlayHere, httpStatus: http, alreadyTranscoding: transcoding) {
+        switch MediaServerManager.shared.currentSession(for: item.ratingKey)?.fixFor(cannotPlayHere: cannotPlayHere, httpStatus: http, alreadyTranscoding: transcoding) {
         case .useTranscode?:
             Task { await load(transcode: true) }
         case .explain(let text)?:
             failure = text
             starting = false
         case nil:
-            failure = "This title could not be played. Check the connection to Plex and try again."
+            failure = "This title could not be played. Check the connection to \(ServerRef.label(of: item.ratingKey)) and try again."
             starting = false
         }
     }
@@ -182,8 +182,7 @@ final class PlexPlaybackController: ObservableObject {
 
     private func report(state: String) {
         guard !starting, !stopped, positionMs > 0 else { return }
-        let item = self.item, pos = positionMs, dur = durationMs
-        Task { await MediaServerManager.shared.report(item, state: state, positionMs: pos, durationMs: dur) }
+        MediaServerManager.shared.report(WatchedTitle(item), state: state, positionMs: positionMs, durationMs: durationMs)
     }
 
     /// Leaving the player: tell Plex where it stopped.
@@ -201,7 +200,7 @@ final class PlexPlaybackController: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         if wasPlaying && pos > 0 {
-            Task { await MediaServerManager.shared.report(item, state: "stopped", positionMs: pos, durationMs: dur) }
+            MediaServerManager.shared.report(WatchedTitle(item), state: "stopped", positionMs: pos, durationMs: dur)
         }
     }
 }

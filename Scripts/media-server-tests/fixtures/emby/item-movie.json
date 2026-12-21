@@ -1,0 +1,82 @@
+{
+  "Name": "Arrival",
+  "ServerId": "8d3c2f6a9b1e4c7d",
+  "Id": "101",
+  "Type": "Movie",
+  "IsFolder": false,
+  "MediaType": "Video",
+  "RunTimeTicks": 69420000000,
+  "DateCreated": "2026-11-02T18:00:00.0000000Z",
+  "UserData": {
+    "PlaybackPositionTicks": 12000000000,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "LastPlayedDate": "2026-12-18T20:30:00.0000000Z"
+  },
+  "ProductionYear": 2016,
+  "ProviderIds": {
+    "Tmdb": "329865",
+    "Imdb": "tt0000001"
+  },
+  "ImageTags": {
+    "Primary": "tag-101"
+  },
+  "Overview": "A linguist works with the military to talk to alien visitors.",
+  "MediaSources": [
+    {
+      "Protocol": "File",
+      "Id": "ms-101",
+      "Type": "Default",
+      "Container": "mkv",
+      "Size": 4200000000,
+      "Name": "Arrival",
+      "IsRemote": false,
+      "RunTimeTicks": 69420000000,
+      "SupportsTranscoding": true,
+      "SupportsDirectStream": true,
+      "SupportsDirectPlay": true,
+      "Bitrate": 8000000,
+      "MediaStreams": [
+        {
+          "Codec": "hevc",
+          "Type": "Video",
+          "Index": 0
+        },
+        {
+          "Codec": "eac3",
+          "Type": "Audio",
+          "Index": 1,
+          "Channels": 6
+        }
+      ],
+      "DefaultAudioStreamIndex": 1
+    }
+  ],
+  "Chapters": [
+    {
+      "StartPositionTicks": 0,
+      "Name": "Chapter 1",
+      "MarkerType": "Chapter",
+      "ChapterIndex": 0
+    },
+    {
+      "StartPositionTicks": 300000000,
+      "Name": "Intro",
+      "MarkerType": "IntroStart",
+      "ChapterIndex": 1
+    },
+    {
+      "StartPositionTicks": 1200000000,
+      "Name": "Intro End",
+      "MarkerType": "IntroEnd",
+      "ChapterIndex": 2
+    },
+    {
+      "StartPositionTicks": 66000000000,
+      "Name": "Credits",
+      "MarkerType": "CreditsStart",
+      "ChapterIndex": 3
+    }
+  ]
+}

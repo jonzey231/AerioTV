@@ -12,7 +12,7 @@ enum BadgeKind: Sendable, Equatable {
         if note == "Requested" { return .requested }
         if note == "In Playlist" { return .playlist }
         if note.hasPrefix("Downloading") || note.hasSuffix("%") { return .downloading }
-        if note.contains("Plex") || note.hasSuffix("Available") || note == "Ready" || note.hasPrefix("New") { return .available }
+        if SourceBadge.namesServer(note) || note.hasSuffix("Available") || note == "Ready" || note.hasPrefix("New") { return .available }
         return .other
     }
 }

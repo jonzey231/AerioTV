@@ -1,9 +1,9 @@
 import Foundation
 
-/// Keeps the Plex server's watch state in step with what is played from the playlist. A playlist
+/// Keeps the media servers' watch state in step with what is played from the playlist. A playlist
 /// title the server also has keeps its local row and is reported to the server as well, and a
 /// newer position on the server is where it resumes. Only the default profile is reported: the
-/// server account is one person's. Nothing here runs unless Plex is connected.
+/// server account is one person's. Nothing here runs unless a media server is connected.
 @MainActor
 final class MediaPlaylistWatch: ObservableObject {
     static let shared = MediaPlaylistWatch()
@@ -11,8 +11,14 @@ final class MediaPlaylistWatch: ObservableObject {
     private struct Target {
         let ratingKey: String
         let serverDurationMs: Int64
+        var episode: WatchedTitle.Episode? = nil
         var lastSent = Date.distantPast
         var marked = false
+
+        /// The playlist's file is not the server's, so a position counts only in a copy as long.
+        var title: WatchedTitle {
+            WatchedTitle(key: ratingKey, durationMs: serverDurationMs, episode: episode, checksLength: serverDurationMs > 0)
+        }
     }
 
     private struct Seen {
@@ -21,6 +27,7 @@ final class MediaPlaylistWatch: ObservableObject {
         let durationMs: Int64
         let atSec: Int64
         var watched = false
+        var episode: WatchedTitle.Episode? = nil
     }
 
     struct EpisodeRef {
@@ -41,22 +48,26 @@ final class MediaPlaylistWatch: ObservableObject {
     private var stopTasks: [String: Task<Void, Never>] = [:]
 
     private var enabled: Bool {
-        manager.plexConnected && manager.config.playlistWatch && manager.reportsForCurrentProfile
+        manager.serverConnected && manager.config.playlistWatch && manager.reportsForCurrentProfile
     }
 
     // MARK: Linking a playlist title to the server's copy
 
     private static func year(in title: String) -> Int? { PlaylistServerLink.yearInName(title) }
 
-    private func link(id: String, title: String, year: Int?, tmdb: String?, in server: [ServerItem]) -> String? {
-        PlaylistServerLink.link(id: id, title: title, year: year, tmdb: tmdb, in: server)
+    private func link(id: String, title: String, year: Int?, tmdb: String?, isMovie: Bool) -> String? {
+        // Looked for on each server by itself: the same title on two of them is no doubt about it.
+        for server in manager.titleLists(isMovie: isMovie) {
+            if let key = PlaylistServerLink.link(id: id, title: title, year: year, tmdb: tmdb, in: server) { return key }
+        }
+        return nil
     }
 
     /// A playlist movie's page opened: find the server's copy, if it has one.
     func noteMovie(vodID: String, title: String, releaseYear: String, tmdbId: String?) {
         guard enabled, manager.libraryLoaded, movieLinks[vodID] == nil, !unknown.contains(vodID) else { return }
         let year = Int(releaseYear) ?? Self.year(in: title)
-        if let key = link(id: vodID, title: title, year: year, tmdb: tmdbId, in: manager.plexMovies) {
+        if let key = link(id: vodID, title: title, year: year, tmdb: tmdbId, isMovie: true) {
             movieLinks[vodID] = key
         } else {
             unknown.insert(vodID)
@@ -67,17 +78,15 @@ final class MediaPlaylistWatch: ObservableObject {
     func noteSeries(seriesID: String, title: String, releaseYear: String, tmdbId: String?, refs: [EpisodeRef]) {
         guard enabled, manager.libraryLoaded, !refs.isEmpty else { return }
         let year = Int(releaseYear) ?? Self.year(in: title)
-        guard let showKey = link(id: seriesID, title: title, year: year, tmdb: tmdbId, in: manager.plexShows),
-              let show = manager.plexShows.first(where: { $0.ratingKey == showKey }) else { return }
+        guard let showKey = link(id: seriesID, title: title, year: year, tmdb: tmdbId, isMovie: false) else { return }
         Task { [weak self] in
             guard let self else { return }
-            let theirs = await self.manager.episodes(of: show)
-            var byNumber: [String: [ServerItem]] = [:]
-            for e in theirs { byNumber["\(e.season ?? -1)|\(e.episode ?? -1)", default: []].append(e) }
+            let marks = EpisodeMarks.latest(await self.manager.episodeLists(show: showKey))
             for ref in refs {
-                guard let match = byNumber["\(ref.season)|\(ref.episode)"], match.count == 1, let m = match.first else { continue }
+                guard let m = marks[EpisodeMarks.key(season: ref.season, episode: ref.episode)] else { continue }
                 self.episodes[ref.videoId] = Seen(ratingKey: m.ratingKey, positionMs: m.viewOffsetMs,
-                                                  durationMs: m.durationMs, atSec: m.lastViewedAt, watched: m.viewCount > 0)
+                                                  durationMs: m.durationMs, atSec: m.lastViewedAt, watched: m.viewCount > 0,
+                                                  episode: WatchedTitle(m).episode)
             }
         }
     }
@@ -101,7 +110,8 @@ final class MediaPlaylistWatch: ObservableObject {
             if localDurationMs > 0, !WatchRules.sameLength(playingMs: localDurationMs, serverMs: seen.durationMs) { return localMs }
             return WatchRules.serverResume(serverOffsetMs: seen.positionMs, serverSeenSec: seen.atSec, localUpdatedMs: localUpdatedMs) ?? localMs
         }
-        guard let key = movieLinks[vodID], let item = manager.plexLibraryItem(ratingKey: key) else { return localMs }
+        guard let key = movieLinks[vodID],
+              let item = manager.library.lastWatched(movie: key) ?? manager.plexLibraryItem(ratingKey: key) else { return localMs }
         return WatchRules.serverResume(serverOffsetMs: item.viewOffsetMs, serverSeenSec: item.lastViewedAt, localUpdatedMs: localUpdatedMs) ?? localMs
     }
 
@@ -117,18 +127,18 @@ final class MediaPlaylistWatch: ObservableObject {
         guard positionMs > 0, durationMs > 0 else { return }
         if vodType == "movie" { noteMovie(vodID: vodID, title: title, releaseYear: "", tmdbId: nil) }
         guard var target = target(for: vodID, vodType: vodType) else { return }
-        let key = target.ratingKey
+        let title = target.title
         let watched = WatchRules.isWatched(positionMs: positionMs, durationMs: durationMs)
         if watched && !target.marked {
             target.marked = true
-            let dur = target.serverDurationMs
-            Task { await manager.markWatched(ratingKey: key, durationMs: dur, watched: true) }
+            Task { await manager.markWatched(title, watched: true) }
         }
-        let sameLength = target.serverDurationMs <= 0 || WatchRules.sameLength(playingMs: durationMs, serverMs: target.serverDurationMs)
+        // With several servers another copy can be as long as this one even when the first is not.
+        let sameLength = target.serverDurationMs <= 0 || manager.setUpTags.count > 1 || WatchRules.sameLength(playingMs: durationMs, serverMs: target.serverDurationMs)
         if sameLength && !watched {
             if Date().timeIntervalSince(target.lastSent) >= Self.reportEvery {
                 target.lastSent = Date()
-                Task { await manager.report(ratingKey: key, state: "playing", positionMs: positionMs, durationMs: durationMs) }
+                manager.report(title, state: "playing", positionMs: positionMs, durationMs: durationMs)
             }
             stopTasks[vodID]?.cancel()
             stopTasks[vodID] = Task { [weak self] in
@@ -136,7 +146,7 @@ final class MediaPlaylistWatch: ObservableObject {
                 guard !Task.isCancelled, let self else { return }
                 self.targets[vodID] = nil
                 self.stopTasks[vodID] = nil
-                await self.manager.report(ratingKey: key, state: "stopped", positionMs: positionMs, durationMs: durationMs)
+                self.manager.report(title, state: "stopped", positionMs: positionMs, durationMs: durationMs)
             }
         }
         targets[vodID] = target
@@ -152,15 +162,15 @@ final class MediaPlaylistWatch: ObservableObject {
         stopTasks[vodID] = nil
         // The position read earlier no longer holds.
         episodes[vodID] = nil
-        let key = target.ratingKey, dur = target.serverDurationMs
-        Task { await manager.markWatched(ratingKey: key, durationMs: dur, watched: watched) }
+        let title = target.title
+        Task { await manager.markWatched(title, watched: watched) }
     }
 
     private func target(for vodID: String, vodType: String) -> Target? {
         if let t = targets[vodID] { return t }
         if vodType == "episode" {
             guard let seen = episodes[vodID] else { return nil }
-            return Target(ratingKey: seen.ratingKey, serverDurationMs: seen.durationMs)
+            return Target(ratingKey: seen.ratingKey, serverDurationMs: seen.durationMs, episode: seen.episode)
         }
         guard let key = movieLinks[vodID] else { return nil }
         return Target(ratingKey: key, serverDurationMs: manager.plexLibraryItem(ratingKey: key)?.durationMs ?? 0)

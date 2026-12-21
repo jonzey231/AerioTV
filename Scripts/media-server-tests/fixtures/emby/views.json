@@ -1,0 +1,36 @@
+{
+  "Items": [
+    {
+      "Name": "Movies",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "lib-movies",
+      "Type": "CollectionFolder",
+      "CollectionType": "movies",
+      "IsFolder": true
+    },
+    {
+      "Name": "TV Shows",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "lib-shows",
+      "Type": "CollectionFolder",
+      "CollectionType": "tvshows",
+      "IsFolder": true
+    },
+    {
+      "Name": "Music",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "lib-music",
+      "Type": "CollectionFolder",
+      "CollectionType": "music",
+      "IsFolder": true
+    },
+    {
+      "Name": "Mixed",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "lib-mixed",
+      "Type": "CollectionFolder",
+      "IsFolder": true
+    }
+  ],
+  "TotalRecordCount": 4
+}

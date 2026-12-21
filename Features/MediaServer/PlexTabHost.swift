@@ -146,7 +146,7 @@ struct PlexTabHost<Playlist: View>: View {
     @ViewBuilder private var library: some View {
         if playlistHasContent {
             playlist().environment(\.mediaSubTab, .library)
-        } else if m.plexConnected {
+        } else if m.serverConnected {
             PlexBrowseView(kind: kind)
         } else {
             ScrollView {

@@ -129,10 +129,10 @@ def main():
     if total < minimum:
         ok = False
         print()
-        print(f"FAIL: media server line coverage {total:.1f}% is below the {minimum:.0f}% bar")
+        print(f"FAIL: media server line coverage {total:.1f}% is below the {minimum:g}% bar")
     if ok:
         print()
-        print(f"COVERAGE OK: {total:.1f}% (bar {minimum:.0f}%)")
+        print(f"COVERAGE OK: {total:.1f}% (bar {minimum:g}%)")
     return 0 if ok else 1
 
 

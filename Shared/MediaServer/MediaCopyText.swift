@@ -10,7 +10,7 @@ enum MSRequestCopy {
         case .awaitingApproval: return "Waiting for approval"
         case .searching: return "Searching"
         case .downloading: return DownloadEta.label(percent: r.percent ?? 0, finishesAt: r.finishesAt, now: now)
-        case .notOnServerYet: return "Not in Plex yet"
+        case .notOnServerYet: return "Not in \(ServerNaming.requests) yet"
         case .ready: return "Ready"
         case .declined: return "Declined"
         case .failed: return "Failed"

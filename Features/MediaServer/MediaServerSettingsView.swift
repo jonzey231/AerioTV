@@ -1,19 +1,22 @@
 import SwiftUI
 
-/// Settings > Media Server: Plex sign-in and server, the request server (Seerr), and which Plex
+/// Settings > Media Server: Plex and Emby sign-in and server, the request server (Seerr), and which
 /// libraries to show. With nothing connected the rest of the app is unchanged.
 struct MediaServerSettingsView: View {
     @ObservedObject private var m = MediaServerManager.shared
     @State private var address = ""
     @State private var home = ""
     @State private var connecting = false
+    /// Held only while its field is on screen; never saved or logged.
+    @State private var embyPassword = ""
     @State private var confirmSignOut = false
 
     var body: some View {
         List {
             profilesSection
             plexSection
-            if m.plexConnected { seerrSection }
+            EmbySettingsSections()
+            if m.serverConnected { seerrSection }
             if m.plexConnected && !m.availableLibraries.isEmpty { librariesSection }
             if let text = m.message {
                 Section { Text(text).foregroundStyle(.orange) }
@@ -29,7 +32,7 @@ struct MediaServerSettingsView: View {
             Button("Sign Out", role: .destructive) { m.signOutPlex() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This also disconnects the request server on this device.")
+            if !m.config.seerrViaEmby { Text("This also disconnects the request server on this device.") }
         }
     }
 
@@ -43,16 +46,16 @@ struct MediaServerSettingsView: View {
 
     @ViewBuilder private var profilesSection: some View {
         if hasOtherProfiles {
+            let copy = MediaServerCopy.ownAccounts(on: m.perProfile, emby: m.embyConnected)
             Section {
-                Toggle("Separate Plex account for each profile", isOn: Binding(get: { m.perProfile }, set: { m.setPerProfile($0) }))
-                if m.perProfile && m.plexSignedIn {
+                Toggle(copy.title, isOn: Binding(get: { m.perProfile }, set: { m.setPerProfile($0) }))
+                if m.perProfile && (m.plexSignedIn || m.embyConnected) {
                     Button("Apply to All Profiles") { m.applyToAllProfiles() }
                 }
             } header: {
                 Text("Profiles")
             } footer: {
-                Text(m.perProfile ? "Each profile signs in to Plex on its own, with its own watch history."
-                                  : "All profiles use the same Plex sign-in.")
+                Text(copy.note)
             }
         }
     }
@@ -110,7 +113,7 @@ struct MediaServerSettingsView: View {
             if m.config.seerrConnected {
                 row("Server Address", m.config.seerrURL ?? "")
                 if let h = m.config.seerrHomeURL { row("Home Network Address", h) }
-                row("Status", m.seerrSignedIn ? "Connected" : "Not signed in")
+                row("Status", m.seerrSignedIn ? "Connected" : m.config.seerrViaEmby ? "Sign-in needed" : "Not signed in")
                 Toggle("Notify Me When Ready", isOn: Binding(
                     get: { m.config.notifyReady },
                     set: { on in
@@ -118,6 +121,14 @@ struct MediaServerSettingsView: View {
                         if on { Task { await MediaRequestBackground.requestPermission() } }
                         MediaRequestBackground.update()
                     }))
+                if m.config.seerrViaEmby && !m.seerrSignedIn {
+                    SecureField("Emby Password", text: $embyPassword)
+                    Button(connecting ? "Connecting" : "Sign In with Emby") {
+                        let password = takePassword()
+                        connect { await m.renewSeerr(embyPassword: password) }
+                    }
+                    .disabled(connecting)
+                }
                 Button("Disconnect", role: .destructive) { m.disconnectSeerr() }
             } else {
                 TextField("Server Address", text: $address)
@@ -132,19 +143,30 @@ struct MediaServerSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     #endif
-                Button(connecting ? "Connecting" : "Connect") {
-                    connecting = true
-                    Task {
-                        await m.connectSeerr(address: address, home: home)
-                        connecting = false
-                    }
+                if m.seerrAsksForEmby { SecureField("Emby Password", text: $embyPassword) }
+                Button(connecting ? "Connecting" : m.seerrAsksForEmby ? "Sign In with Emby" : "Connect") {
+                    let password = m.seerrAsksForEmby ? takePassword() : nil
+                    connect { await m.connectSeerr(address: address, home: home, embyPassword: password) }
                 }
                 .disabled(connecting || address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         } header: {
             Text("Seerr")
         } footer: {
-            Text(MediaServerCopy.seerrFooter)
+            Text(m.config.seerrViaEmby || (m.seerrAsksForEmby && !m.config.seerrConnected) ? MediaServerCopy.seerrFooterEmby : MediaServerCopy.seerrFooter)
+        }
+    }
+
+    private func takePassword() -> String {
+        defer { embyPassword = "" }
+        return embyPassword
+    }
+
+    private func connect(_ work: @escaping @MainActor () async -> Void) {
+        connecting = true
+        Task {
+            await work()
+            connecting = false
         }
     }
 
@@ -169,20 +191,10 @@ struct MediaServerSettingsView: View {
     }
 
     private func toggle(_ lib: ServerLibrary, on: Bool) {
-        var keys = Set(m.config.plexLibraries ?? m.availableLibraries.map(\.key))
-        if on { keys.insert(lib.key) } else { keys.remove(lib.key) }
-        // Everything chosen is stored as "all", so a library added later shows up by itself.
-        let all = Set(m.availableLibraries.map(\.key))
-        m.setLibraries(keys == all ? nil : keys.sorted())
+        m.setLibraries(LibraryChoice.toggled(lib.key, on: on, chosen: m.config.plexLibraries, all: m.availableLibraries.map(\.key)))
     }
 
-    private func row(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value).foregroundStyle(.secondary).lineLimit(1)
-        }
-    }
+    private func row(_ title: String, _ value: String) -> some View { MSInfoRow(title: title, value: value) }
 }
 
 extension MediaServerManager {

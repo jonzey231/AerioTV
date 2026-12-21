@@ -1,7 +1,6 @@
 import Foundation
 
-// What any media server offers, in the app's own terms. Plex fills these today; Jellyfin and Emby
-// will fill the same ones. Ported from the Android app (core/media/server/ServerModels.kt).
+// What any media server offers, in the app's own terms. Plex and Emby fill these. Ported from the Android app (core/media/server/ServerModels.kt).
 
 enum ServerLibraryType: String, Sendable, Codable { case movie, show }
 
@@ -17,11 +16,12 @@ enum ServerItemType: String, Sendable, Codable { case movie, show, episode }
 /// A movie, show or episode. `partKey` is the server path of the file to play, present on movies
 /// and episodes.
 struct ServerItem: Sendable, Equatable, Identifiable {
-    let ratingKey: String
+    /// The server's own key; once a `TaggedSession` has passed it on, the `ServerRef` one.
+    var ratingKey: String
     let type: ServerItemType
     let title: String
     let year: Int?
-    let thumb: String?
+    var thumb: String?
     let summary: String?
     let partKey: String?
     let season: Int?

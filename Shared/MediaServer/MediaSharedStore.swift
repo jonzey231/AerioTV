@@ -36,6 +36,14 @@ enum MediaSharedStore {
                                         libraries: config.plexLibraries.map { Set($0) })
             doc = SharedSetup.with(doc, part: SharedSetup.plex, value: SharedSetup.plexEntry(here, changedAt: 0))
         }
+        if let id = config.embyServerId, doc[SharedSetup.emby] == nil {
+            let here = SharedSetup.Plex(serverId: id, serverName: config.embyServerName ?? "",
+                                        libraries: config.embyLibraries.map { Set($0) })
+            doc = SharedSetup.with(doc, part: SharedSetup.emby, value: SharedSetup.embyEntry(here, changedAt: 0))
+        }
+        if let kind = config.seerrKind, config.seerrURL != nil, doc[SharedSetup.seerr] == nil, doc[SharedSetup.seerrSignIn] == nil {
+            doc = SharedSetup.with(doc, part: SharedSetup.seerrSignIn, value: SharedSetup.seerrSignInEntry(kind: kind, changedAt: 0))
+        }
         if let url = config.seerrURL, doc[SharedSetup.seerr] == nil {
             doc = SharedSetup.with(doc, part: SharedSetup.seerr, value: SharedSetup.seerrEntry(url: url, changedAt: 0))
         }
@@ -56,11 +64,20 @@ enum MediaSharedStore {
         guard JSONSerialization.isValidJSONObject(doc),
               let data = try? JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys]) else { return "" }
         // Each profile's sign-in is sent with that profile, so its changes count too.
-        let accounts = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(configKey) }.sorted().map { key -> String in
+        return (String(data: data, encoding: .utf8) ?? "") + stamps(defaults, \.plexChangedAt).joined(separator: ",")
+    }
+
+    /// The same for the sign-ins the `mediaServerAccounts` category carries: Emby's. Empty until
+    /// someone signs in to one.
+    static func accountsSignature(_ defaults: UserDefaults = .standard) -> String {
+        stamps(defaults, \.embyChangedAt).filter { !$0.hasSuffix("=0") }.joined(separator: ",")
+    }
+
+    private static func stamps(_ defaults: UserDefaults, _ stamp: KeyPath<MediaServerConfig, Int64>) -> [String] {
+        defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(configKey) }.sorted().map { key in
             let config = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(MediaServerConfig.self, from: $0) }
-            return "\(key)=\(config?.plexChangedAt ?? 0)"
+            return "\(key)=\(config?[keyPath: stamp] ?? 0)"
         }
-        return (String(data: data, encoding: .utf8) ?? "") + accounts.joined(separator: ",")
     }
 
     /// The parts of `after` that differ from `before`.

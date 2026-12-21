@@ -5,8 +5,12 @@ import SwiftUI
 /// it stands. Ported from the Android app (ondemand/TitleDetailParts.kt, mediaserver/RequestCopy.kt).
 @MainActor
 final class PlaylistTitleSources: ObservableObject {
-    /// Plex's episode to play next of a show it has, and whether it continues part way.
-    @Published private(set) var serverNext: (item: ServerItem, resuming: Bool)?
+    /// The episode each server that has the show would play next, and whether it continues part
+    /// way, in the order servers are offered.
+    var serverNext: [(item: ServerItem, resuming: Bool)] { shows.compactMap { nextOf[$0] } }
+    @Published private var nextOf: [String: (item: ServerItem, resuming: Bool)] = [:]
+    /// The show's key on each server that has it.
+    private var shows: [String] = []
     /// A request's state for a title Plex lacks: Request, Requested or Downloading. Nil when there is
     /// nothing to offer or say.
     @Published private(set) var requestAction: TitleAction?
@@ -21,10 +25,13 @@ final class PlaylistTitleSources: ObservableObject {
     func load(isMovie: Bool, title: String, year: Int?, tmdbId: String?, watching: Bool) async {
         await m.loadLibraryIfNeeded()
         let copy = m.plexCopy(isMovie: isMovie, title: title, year: year, tmdbId: tmdbId)
-        if !isMovie, let copy {
-            serverNext = PlexNextEpisode.pick(await m.episodes(of: copy))
-        } else {
-            serverNext = nil
+        let copies = isMovie ? [] : copy.map { m.copies(of: $0) } ?? []
+        shows = copies.map(\.ratingKey)
+        if copies.isEmpty { nextOf = [:] }
+        let manager = m
+        await withTaskGroup(of: (String, [ServerItem]).self) { group in
+            for show in copies { group.addTask { (show.ratingKey, await manager.episodes(of: show)) } }
+            for await (key, episodes) in group { nextOf[key] = PlexNextEpisode.pick(episodes) }
         }
         guard m.seerrConnected else {
             requestAction = nil
@@ -72,8 +79,9 @@ extension MediaServerManager {
         // A name alone must also agree on the year.
         guard year != nil else { return nil }
         let named = library.filter { $0.year == year && LibraryTitle.clean($0.title) == clean }
-        // One film under that name, and not one that says it is another.
-        guard named.count == 1, let hit = named.first else { return nil }
+        // One film under that name on its server, and not one that says it is another.
+        guard let hit = named.first,
+              named.filter({ ServerRef.tag(of: $0.ratingKey) == ServerRef.tag(of: hit.ratingKey) }).count == 1 else { return nil }
         if let tmdbId, !tmdbId.isEmpty, let theirs = hit.tmdbId, theirs != tmdbId { return nil }
         return hit
     }
@@ -111,6 +119,6 @@ extension MediaServerManager {
             tmdbId: isMovie ? item.movie?.tmdbID : item.series?.tmdbID,
             cleanTitle: LibraryTitle.clean(VODDisplayItem.strippingTrailingYears(item.name)),
             year: Int(item.releaseYear))
-        return SourceBadge.of(onPlex: copy != nil, inPlaylist: true)
+        return SourceBadge.card(onServer: copy != nil, standIn: item.serverID == MoviesHeroPage.plexStandIn, emby: embyConnected)
     }
 }

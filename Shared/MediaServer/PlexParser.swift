@@ -145,7 +145,8 @@ extension Dictionary where Key == String, Value == Any {
     func int64(_ key: String) -> Int64? {
         switch self[key] {
         case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): return n.int64Value
-        case let s as String: return Int64(s) ?? Double(s).map { Int64($0) }
+        // A number too large to hold is no number.
+        case let s as String: return Int64(s) ?? Double(s).flatMap { Int64(exactly: $0.rounded(.towardZero)) }
         default: return nil
         }
     }

@@ -1,0 +1,28 @@
+{
+  "Items": [
+    {
+      "Name": "Breaking Bad",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "200",
+      "Type": "Series",
+      "IsFolder": true,
+      "ProductionYear": 2008,
+      "ProviderIds": {
+        "Tmdb": "1396",
+        "Tvdb": "81189"
+      },
+      "DateCreated": "2026-09-10T08:00:00.0000000Z",
+      "ImageTags": {
+        "Primary": "tag-200"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "UnplayedItemCount": 2
+      }
+    }
+  ],
+  "TotalRecordCount": 1
+}

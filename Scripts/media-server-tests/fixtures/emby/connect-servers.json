@@ -1,0 +1,26 @@
+[
+  {
+    "Id": "connect-link-1",
+    "SystemId": "8d3c2f6a9b1e4c7d",
+    "Name": "Home Emby",
+    "Url": "https://emby.example.net:8920",
+    "LocalAddress": "http://192.168.1.20:8096",
+    "AccessKey": "access-key-secret",
+    "UserType": "Linked"
+  },
+  {
+    "Id": "connect-link-2",
+    "SystemId": "aa11bb22cc33dd44",
+    "Name": "Cabin",
+    "Url": "https://cabin.example.net:8920",
+    "AccessKey": "access-key-2",
+    "UserType": "Guest"
+  },
+  {
+    "Id": "connect-link-3",
+    "SystemId": "no-address",
+    "Name": "Nowhere",
+    "AccessKey": "access-key-3",
+    "UserType": "Guest"
+  }
+]

@@ -13,6 +13,16 @@ func eq<T: Equatable>(_ a: T, _ b: T, _ msg: String, file: String = #fileID, lin
     check(a == b, "\(msg): expected \(b), got \(a)", file: file, line: line)
 }
 
+/// Ends the run if it is not done in time: a test that waits for something that never comes fails,
+/// with what was printed so far, instead of holding the build.
+func startWatchdog(seconds: Int) {
+    DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds)) {
+        print("FAIL the tests did not finish within \(seconds) s; \(checks) checks were done")
+        fflush(nil)
+        exit(1)
+    }
+}
+
 /// A file under fixtures/, as text. The run script runs the tests from this folder.
 func fixtureText(_ name: String) -> String {
     let url = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

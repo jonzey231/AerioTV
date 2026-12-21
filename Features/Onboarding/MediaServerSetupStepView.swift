@@ -1,7 +1,7 @@
 import SwiftUI
 import CoreImage
 
-/// The optional last step of first-run setup: one Plex sign-in, then the request server found
+/// The optional last step of first-run setup: one Plex or Emby sign-in, then the request server found
 /// for the user. Skip for Now is always there. Wording in `MediaSetupCopy`, rules in `MediaSetupRules`.
 struct MediaServerSetupStepView: View {
     let playlistId: String?
@@ -15,7 +15,11 @@ struct MediaServerSetupStepView: View {
     @State private var address = ""
     @State private var connecting = false
 
-    private enum Phase { case intro, signingIn, result }
+    @StateObject private var emby = MediaServerManager.shared.embySignInModel()
+    /// Held only while its field is on screen; never saved or logged.
+    @State private var embyPassword = ""
+
+    private enum Phase { case intro, signingIn, emby, result }
 
     private var tv: Bool {
         #if os(tvOS)
@@ -31,6 +35,7 @@ struct MediaServerSetupStepView: View {
                 switch phase {
                 case .intro: intro
                 case .signingIn: signingIn
+                case .emby: embySignIn
                 case .result: result
                 }
                 if let text = m.message {
@@ -43,7 +48,7 @@ struct MediaServerSetupStepView: View {
             .onboardingPadWidth(560, other: tv ? 900 : 520)
         }
         .navigationBarHidden(true)
-        .onChange(of: m.plexConnected) { _, connected in
+        .onChange(of: m.serverConnected) { _, connected in
             if connected && phase != .result { toResult() }
         }
     }
@@ -58,8 +63,35 @@ struct MediaServerSetupStepView: View {
             phase = .signingIn
         }
         .padding(.top, 8)
+        // Finishing what another device set up needs that server's sign-in.
+        if !m.needsSignInToFinish {
+            SyncStepSecondaryButton(title: EmbyCopy.signIn) {
+                emby.start()
+                phase = .emby
+            }
+        }
         SyncStepSecondaryButton(title: MediaSetupCopy.skip) { skip() }
-        caption(MediaSetupCopy.laterHint)
+        // The words above already say so when nothing is waiting to be finished.
+        if m.needsSignInToFinish { caption(MediaSetupCopy.laterHint) }
+    }
+
+    // MARK: Emby
+
+    /// The same steps as in Settings.
+    @ViewBuilder private var embySignIn: some View {
+        heading(EmbyCopy.signIn)
+        if let hint = EmbyCopy.hint(emby.step, signedIn: m.embyConnected) { caption(hint) }
+        EmbySignInRows(model: emby) { title, action in SyncStepSecondaryButton(title: title, action: action) }
+            #if os(iOS)
+            .textFieldStyle(.roundedBorder)
+            #endif
+        if let text = emby.error {
+            Text(text)
+                .scaledFont(tv ? .system(size: 22) : .bodySmall)
+                .foregroundColor(.orange)
+                .multilineTextAlignment(.center)
+        }
+        SyncStepSecondaryButton(title: MediaSetupCopy.skip) { skip() }
     }
 
     // MARK: Sign-in code and server pick
@@ -108,9 +140,10 @@ struct MediaServerSetupStepView: View {
 
     @ViewBuilder private var result: some View {
         heading(MediaSetupCopy.doneTitle)
+        if m.embyConnected, let name = m.config.embyServerName { caption(MediaSetupCopy.embyLine(name)) }
         if let name = m.config.plexServerName { caption(MediaSetupCopy.plexLine(name)) }
         requestPart
-        if MediaSetupRules.asksSameAccount(adultProfiles: adultProfiles) {
+        if m.plexConnected, MediaSetupRules.asksSameAccount(adultProfiles: adultProfiles) {
             caption(MediaSetupCopy.sameAccountQuestion).padding(.top, 8)
             HStack(spacing: 16) {
                 OnboardingPillButton(title: MediaSetupCopy.sameAccount, filled: !m.perProfile) { m.setPerProfile(false) }
@@ -131,6 +164,7 @@ struct MediaServerSetupStepView: View {
             }
         } else if let found {
             caption(MediaSetupCopy.foundLine(found))
+            embyPasswordField
             HStack(spacing: 16) {
                 OnboardingPillButton(title: connecting ? MediaSetupCopy.connecting : MediaSetupCopy.useIt, filled: true) { connect(found) }
                 OnboardingPillButton(title: MediaSetupCopy.notNow) { self.found = nil; searched = true; dismissedFound = true }
@@ -147,10 +181,21 @@ struct MediaServerSetupStepView: View {
                     .keyboardType(.URL)
                     .textFieldStyle(.roundedBorder)
                 #endif
+                embyPasswordField
                 if !address.trimmingCharacters(in: .whitespaces).isEmpty {
                     OnboardingPillButton(title: connecting ? MediaSetupCopy.connecting : MediaSetupCopy.connect) { connect(address) }
                 }
             }
+        }
+    }
+
+    /// With only Emby signed in to, the request server is signed in to with that account.
+    @ViewBuilder private var embyPasswordField: some View {
+        if m.seerrAsksForEmby {
+            SecureField("Emby Password", text: $embyPassword)
+                #if os(iOS)
+                .textFieldStyle(.roundedBorder)
+                #endif
         }
     }
 
@@ -160,6 +205,7 @@ struct MediaServerSetupStepView: View {
 
     private func skip() {
         m.cancelPlexSignIn()
+        emby.cancel()
         debugLog("[MEDIA] setup step skipped")
         onDone()
     }
@@ -173,7 +219,8 @@ struct MediaServerSetupStepView: View {
             let list = MediaSetupRules.candidates(
                 synced: SharedSetup.seerrURL(MediaSharedStore.stored()),
                 plexConnections: m.config.plexConnections,
-                dispatcharrURL: DsyncLocal.activeDispatcharrPlaylist()?.baseURL)
+                dispatcharrURL: DsyncLocal.activeDispatcharrPlaylist()?.baseURL,
+                embyAddress: m.embyAddress)
             let hit = await MediaRequestFinder(transport: m.transport).find(list)
             debugLog("[MEDIA] setup: request server \(hit == nil ? "not found" : "found") among \(list.count)")
             found = m.config.seerrConnected ? nil : hit
@@ -185,8 +232,10 @@ struct MediaServerSetupStepView: View {
     private func connect(_ url: String) {
         guard !connecting else { return }
         connecting = true
+        let password = m.seerrAsksForEmby ? embyPassword : nil
+        embyPassword = ""
         Task { @MainActor in
-            await m.connectSeerr(address: url, home: "")
+            await m.connectSeerr(address: url, home: "", embyPassword: password)
             connecting = false
             if m.config.seerrConnected { found = nil }
         }

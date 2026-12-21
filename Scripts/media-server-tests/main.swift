@@ -4,6 +4,8 @@ import Foundation
 
 // check, eq and FakeTransport live in Harness.swift; the newer suites are in their own files.
 
+startWatchdog(seconds: 240)
+
 // MARK: PlexParser (PlexParserTest)
 
 let pinBody = #"{"id":42,"code":"ABCD"}"#
@@ -553,9 +555,9 @@ check(PlexWatchMatch.pick(wl, title: "Heat", year: 1995, isMovie: false, tmdbId:
 
 // MARK: First-run media server step
 
-check(MediaSetupRules.shows(childOnly: false, plexConnected: false), "setup step shows on a new adult device")
-check(!MediaSetupRules.shows(childOnly: true, plexConnected: false), "setup step skipped on a child-only device")
-check(!MediaSetupRules.shows(childOnly: false, plexConnected: true), "setup step skipped when already connected")
+check(MediaSetupRules.shows(childOnly: false, connected: false), "setup step shows on a new adult device")
+check(!MediaSetupRules.shows(childOnly: true, connected: false), "setup step skipped on a child-only device")
+check(!MediaSetupRules.shows(childOnly: false, connected: true), "setup step skipped when already connected")
 check(!MediaSetupRules.asksSameAccount(adultProfiles: 1), "one adult: no account question")
 check(MediaSetupRules.asksSameAccount(adultProfiles: 2), "two adults: the account question")
 eq(MediaSetupRules.onSeerrPort("https://192-168-1-5.abc123.plex.direct:32400"), "http://192.168.1.5:5055", "a plex.direct name gives its home address")
@@ -625,12 +627,12 @@ eq(PlaySourceLabel.resume(server: "Plex", positionMs: 5_000), "Resume from Plex"
 eq(PlaySourceLabel.resume(server: "Plex", positionMs: 0), "Play from Plex", "continue: an unstarted title plays from Plex")
 eq(PlaySourceLabel.resume(server: "Plex", positionMs: 5_000, season: 1, episode: 2), "Resume S1 E2 from Plex", "continue: an episode names itself and the server")
 eq(PlaySourceLabel.resume(server: "Plex", positionMs: 0, season: 2, episode: 1), "Play S2 E1 from Plex", "continue: the next episode plays from Plex")
-eq(ContinueLabels.play(server: true, resuming: true, named: true), "Resume from Plex", "continue: a Plex entry names Plex")
-eq(ContinueLabels.play(server: false, resuming: true, named: true), "Resume from Playlist", "continue: a playlist entry names the playlist with a server set up")
-eq(ContinueLabels.play(server: false, resuming: false, named: false), "Play", "continue: without a server there is nothing to name")
-eq(ContinueLabels.fromBeginning(server: true, named: true), "Play from Beginning on Plex", "continue: start over on Plex")
-eq(ContinueLabels.fromBeginning(server: false, named: true), "Play from Beginning in Playlist", "continue: start over in the playlist")
-eq(ContinueLabels.fromBeginning(server: false, named: false), "Play from Beginning", "continue: start over, unnamed")
+eq(ContinueLabels.play(server: "Plex", resuming: true, named: true), "Resume from Plex", "continue: a Plex entry names Plex")
+eq(ContinueLabels.play(server: nil, resuming: true, named: true), "Resume from Playlist", "continue: a playlist entry names the playlist with a server set up")
+eq(ContinueLabels.play(server: nil, resuming: false, named: false), "Play", "continue: without a server there is nothing to name")
+eq(ContinueLabels.fromBeginning(server: "Plex", named: true), "Play from Beginning on Plex", "continue: start over on Plex")
+eq(ContinueLabels.fromBeginning(server: nil, named: true), "Play from Beginning in Playlist", "continue: start over in the playlist")
+eq(ContinueLabels.fromBeginning(server: nil, named: false), "Play from Beginning", "continue: start over, unnamed")
 
 let newerStamp = CollectionCacheKey.stamp(playlistKey: "p", kind: "m", count: 133_444, newest: 901)
 check(CollectionCacheKey.isCurrent(builtA, stamp: speedStamp), "a built list from this catalog is kept")
@@ -742,11 +744,24 @@ try? FileManager.default.removeItem(at: diskDir)
 
 let ported = checks
 await plexClientTests()
+print("plexClientTests done, \(checks) checks")
 await seerrClientTests()
+print("seerrClientTests done, \(checks) checks")
 await sessionTests()
+print("sessionTests done, \(checks) checks")
+await multiServerTests()
+print("multiServerTests done, \(checks) checks")
+await serverWatchTests()
+print("serverWatchTests done, \(checks) checks")
 await transportTests()
+print("transportTests done, \(checks) checks")
 parserRobustnessTests()
 sharedFixtureTests()
+embyShareTests()
+await embyTests()
+print("embyTests done, \(checks) checks")
+await embySignInTests()
+print("embySignInTests done, \(checks) checks")
 syncTests()
 logicTests()
 print("\(ported) checks ported from Android, \(checks - ported) in the wider suite")

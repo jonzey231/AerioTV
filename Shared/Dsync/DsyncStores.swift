@@ -74,7 +74,7 @@ final class DsyncStateStore {
     func object(_ k: String) -> DsyncObject? {
         guard let data = try? Data(contentsOf: file(k)),
               let o = DsyncJSONParser.parse(data)?.asObject else { return nil }
-        let opened = DsyncPlexSecret.restore(o) { KeychainHelper.load(key: Self.plexSecretKey + $0) }
+        let opened = DsyncAccountSecret.restore(o) { KeychainHelper.load(key: Self.plexSecretKey + $0) }
         return DsyncSecretCache.restore(opened, name: k) { TMDBPosters.loadAPIKey().trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
@@ -84,7 +84,7 @@ final class DsyncStateStore {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        let stored = DsyncPlexSecret.redact(DsyncSecretCache.redact(o, name: k)) {
+        let stored = DsyncAccountSecret.redact(DsyncSecretCache.redact(o, name: k)) {
             _ = KeychainHelper.save($1, for: Self.plexSecretKey + $0)
         }
         do { try Data(DsyncJSONEncoder.encode(stored).utf8).write(to: url, options: .atomic) } catch {

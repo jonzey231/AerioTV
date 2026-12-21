@@ -4,7 +4,7 @@ import Foundation
 /// as the Android app, so a household sees one setup on every device. Foundation only.
 enum MediaSetupCopy {
     static let title = "Movies and TV from your own servers"
-    static let body = "Sign in to Plex to watch your library in Movies and TV Shows. Requests for new titles use the same sign-in."
+    static let body = "Sign in to Plex or Emby to watch your own libraries next to your playlist, and to request movies and shows. You can do this later in Settings."
     static let signIn = "Sign In to Plex"
     static let skip = "Skip for Now"
     static let laterHint = "You can do this later in Settings > Media Server."
@@ -22,6 +22,7 @@ enum MediaSetupCopy {
     static let pickServer = "Which Plex server?"
 
     static let doneTitle = "You're set up"
+    static func embyLine(_ server: String) -> String { "Emby: \(server)" }
     static func plexLine(_ server: String) -> String { "Plex: \(server)" }
     static let looking = "Looking for your request server..."
     static func foundLine(_ address: String) -> String { "Request server found at \(address)" }
@@ -47,14 +48,14 @@ enum MediaSetupRules {
     static let seerrPort = 5055
 
     /// Skipped on a device set up only for children, and when this device is already connected.
-    static func shows(childOnly: Bool, plexConnected: Bool) -> Bool { !childOnly && !plexConnected }
+    static func shows(childOnly: Bool, connected: Bool) -> Bool { !childOnly && !connected }
 
     /// The account question only matters with two or more adult profiles; "Same" is the default.
     static func asksSameAccount(adultProfiles: Int) -> Bool { adultProfiles >= 2 }
 
     /// The request server addresses to try, best first: the one another device already uses, then
-    /// port 5055 on the Plex server's home addresses and on the Dispatcharr host. No duplicates.
-    static func candidates(synced: String?, plexConnections: [PlexConnection], dispatcharrURL: String?) -> [String] {
+    /// port 5055 on the media server's home addresses and on the Dispatcharr host. No duplicates.
+    static func candidates(synced: String?, plexConnections: [PlexConnection], dispatcharrURL: String?, embyAddress: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ s: String?) {
             guard let s, !s.isEmpty, !out.contains(s) else { return }
@@ -62,6 +63,7 @@ enum MediaSetupRules {
         }
         if let synced, case .ok(let u) = SeerrAddress.parse(synced) { add(u) }
         for c in plexConnections where c.local && !c.relay { add(onSeerrPort(c.uri)) }
+        if let embyAddress, EmbyPlayback.route(embyAddress) == .local { add(onSeerrPort(embyAddress)) }
         add(onSeerrPort(dispatcharrURL))
         return out
     }

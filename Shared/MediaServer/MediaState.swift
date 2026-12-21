@@ -160,28 +160,39 @@ enum PendingReports {
     }
 }
 
-/// The badge for where a title can be played from, the same wording on every screen.
+/// The badge for where a title can be played from, the same wording on every screen. It names the
+/// media server ("On Plex", "On Emby"), or "On Media Server" when several are set up.
 enum SourceBadge {
-    static let plex = "On Plex"
-    static let partPlex = "Partly on Plex"
+    static var plex: String { "On \(ServerNaming.name)" }
+    static var partPlex: String { "Partly on \(ServerNaming.name)" }
     static let playlist = "In Playlist"
-    static let both = "Plex + Playlist"
+    static var both: String { "\(ServerNaming.name) + Playlist" }
+
+    /// Whether a note names a media server.
+    static func namesServer(_ text: String) -> Bool {
+        ServerKind.allCases.contains { text.contains($0.label) } || text.contains(ServerNaming.several)
+    }
 
     /// Nil when it can be played from neither.
     static func of(onPlex: Bool, inPlaylist: Bool) -> String? {
         if onPlex { return inPlaylist ? both : plex }
         return inPlaylist ? playlist : nil
     }
+
+    /// A card among the playlist's. A stand-in (`ServerOnlyMarks`) has no playlist copy, so it names
+    /// its server only. With Plex alone it still reads "Plex + Playlist", as it always has.
+    static func card(onServer: Bool, standIn: Bool, emby: Bool) -> String? {
+        standIn && emby ? plex : of(onPlex: onServer, inPlaylist: true)
+    }
 }
 
 /// The words a title page uses for the media server and a request, the same on every page.
-/// Only Plex exists today. With several servers, a request is a plain "Request" and each server
-/// gets its own play button.
+/// `server` is the one requests go to. Play buttons name each title's own server instead.
 enum DetailCopy {
-    static let server = "Plex"
+    static var server: String { ServerNaming.requests }
     static let request = "Request"
     /// The ask when the playlist already plays it: have it on the server too.
-    static let getOnServer = "Get on \(server)"
+    static var getOnServer: String { ServerNaming.isSeveral && !ServerNaming.requestsNamed ? request : "Get on \(server)" }
 
     /// "42 min left" or "1h 5m left" on a part-watched title; nil when the length is unknown.
     static func timeLeft(positionMs: Int64, durationMs: Int64) -> String? {
@@ -193,7 +204,7 @@ enum DetailCopy {
     /// Where it plays from, or "Not on Plex yet" when neither has it.
     static func sourceBadge(onServer: Bool, inPlaylist: Bool, partly: Bool = false) -> String {
         if partly && !inPlaylist { return SourceBadge.partPlex }
-        return SourceBadge.of(onPlex: onServer, inPlaylist: inPlaylist) ?? "Not on \(server) yet"
+        return SourceBadge.of(onPlex: onServer, inPlaylist: inPlaylist) ?? "Not on \(ServerNaming.name) yet"
     }
 
     /// A play button's label with the time left on a resume.
@@ -203,7 +214,7 @@ enum DetailCopy {
     }
 
     /// Under the big Request button, when nothing here plays the title yet.
-    static let requestHint = "Your \(server) server will get it. It shows up here, ready to play, when it arrives."
+    static var requestHint: String { "Your \(server) server will get it. It shows up here, ready to play, when it arrives." }
 
     /// How far through, 0 to 1, or nil when there is nothing to draw.
     static func progress(positionMs: Int64, durationMs: Int64) -> Double? {
@@ -365,7 +376,7 @@ enum ServerMarks {
 enum ServerOnlyMarks {
     /// The serverID of every stand-in for a server-only title (`MoviesHeroPage.plexStandIn`).
     static let standInServerID = "00000000-0000-0000-0000-00000000F1E7"
-    private static let idPrefixes = ["plexlib:", "plex:"]
+    private static let idPrefixes = ["plexlib:", "plex:", "ms:"]
 
     static func isServerMark(vodID: String, serverID: String?) -> Bool {
         if let serverID, serverID.uppercased() == standInServerID { return true }

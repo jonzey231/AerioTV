@@ -4,11 +4,14 @@ import Foundation
 /// server-specific, so another server type only has to implement it. A title can be on several
 /// servers: keep `serverId` with anything that names a server title.
 protocol MediaServerSession: Sendable {
+    var kind: ServerKind { get }
     var serverId: String { get }
     /// The libraries the person picked; nil means all.
     var libraryKeys: [String]? { get }
     var route: ServerRoute { get }
     var serverHasPass: Bool { get }
+    /// The address in use. An image is only ever asked for with this server's sign-in when it is under it.
+    var baseURL: String { get }
 
     func libraries() async -> [ServerLibrary]?
     func libraryPage(_ key: String, start: Int, size: Int) async -> ServerPage?
@@ -22,6 +25,10 @@ protocol MediaServerSession: Sendable {
     /// `state` is "playing", "paused" or "stopped".
     func timeline(_ ratingKey: String, state: String, positionMs: Int64, durationMs: Int64) async -> Bool
     func markWatched(_ ratingKey: String, watched: Bool) async -> Bool
+    /// The movies and shows on the account's favorites, or nil when they could not be read or the
+    /// server keeps its watchlist elsewhere (Plex).
+    func favorites() async -> [ServerItem]?
+    func setFavorite(_ ratingKey: String, on: Bool) async -> Bool
 
     /// The original file. Send `playbackHeaders` with it.
     func playbackURL(partKey: String) -> URL?
@@ -30,4 +37,9 @@ protocol MediaServerSession: Sendable {
     func posterURL(thumb: String, width: Int) -> URL?
     var playbackHeaders: [String: String] { get }
     func fixFor(cannotPlayHere: Bool, httpStatus: Int, alreadyTranscoding: Bool) -> ServerFix?
+}
+
+extension MediaServerSession {
+    func favorites() async -> [ServerItem]? { nil }
+    func setFavorite(_ ratingKey: String, on: Bool) async -> Bool { false }
 }

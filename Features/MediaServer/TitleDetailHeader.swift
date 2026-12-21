@@ -83,7 +83,7 @@ struct BadgeTone {
         if text == "Requested" { return .requested }
         if text.hasPrefix("Downloading") { return .downloading }
         if text == SourceBadge.playlist { return .playlist }
-        if text.contains(DetailCopy.server) { return .available }
+        if SourceBadge.namesServer(text) { return .available }
         return .other
     }
 

@@ -121,7 +121,7 @@ struct SyncSettingsView: View {
             return "Dispatcharr Sync takes precedence for shared data on this server. iCloud keeps a backup."
         }
         if isTV { return nil }
-        return "Each profile syncs as its own Dispatcharr user. Playlists never sync here. Your Plex sign-in does. Admins on your Dispatcharr server can view synced data."
+        return "Each profile syncs as its own Dispatcharr user. Playlists never sync here. \(MediaServerManager.shared.embyConnected ? "Your media server sign-ins do" : "Your Plex sign-in does"). Admins on your Dispatcharr server can view synced data."
     }
 
     private func pushEverything() {

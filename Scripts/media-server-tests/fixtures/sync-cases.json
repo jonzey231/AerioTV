@@ -1,5 +1,5 @@
 {
-  "about": "Shared media server test cases for the synced setup: the data of the Dispatcharr Sync `mediaServers` category (and Android's Drive file media_servers.v1.json). The same file is in AerioTV-Android (app/src/test/resources/media-server), AerioTV-Roku (tests/fixtures/media-server) and AerioTV-Apple (Scripts/media-server-tests/fixtures). Change all three together. Times are epoch milliseconds, larger than 32 bits on purpose. All tokens are made up. `reads` cases: what an app reads from one document; a null expectation means 'not set'. `merges` cases: two documents from two devices, the newer change of each part wins and the order does not matter; `expect` is read from the result. `tolerance` cases: malformed or future documents that must never break an app; reading them must not throw and must give `expect`. An app that does not read a part (Roku only reads some) skips that field. An app that does not yet agree lists the case name as a known difference in its own test, with a reason.",
+  "about": "Shared media server test cases for the synced setup: the data of the Dispatcharr Sync `mediaServers` category (and Android's Drive file media_servers.v1.json). The same file is in AerioTV-Android (app/src/test/resources/media-server), AerioTV-Roku (tests/fixtures/media-server) and AerioTV-Apple (Scripts/media-server-tests/fixtures). Change all three together. Times are epoch milliseconds, larger than 32 bits on purpose. All tokens are made up. `reads` cases: what an app reads from one document; a null expectation means 'not set'. `merges` cases: two documents from two devices, the newer change of each part wins and the order does not matter; `expect` is read from the result. `tolerance` cases: malformed or future documents that must never break an app; reading them must not throw and must give `expect`. An app that does not read a part (Roku only reads some) skips that field. An app that does not yet agree lists the case name as a known difference in its own test, with a reason. `emby` cases: the `emby` setup part and `seerrSignIn`, which sign-in the request server uses (\"Plex\" or \"Emby\"; `doc` cases are read, `a`/`b` cases are merged first); an app without Emby skips this group, and the Emby documents in the other groups check that such an app reads its own parts unchanged and keeps the new ones. `embyAccount` is a sign-in: it travels in its own category `mediaServerAccounts`, never in `mediaServers`.",
   "version": 1,
   "reads": [
     {
@@ -35,6 +35,16 @@
       "name": "blank server id is no server",
       "doc": { "plex": { "serverId": "  ", "serverName": "Basement", "changedAt": 1766000000000 } },
       "expect": { "plexServerId": null, "plexServerName": null, "plexLibraries": null, "seerrUrl": null, "notifyReady": null, "playlistWatch": null, "perProfile": null }
+    },
+    {
+      "name": "Emby parts beside Plex leave the Plex setup as it was",
+      "doc": {
+        "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 },
+        "emby": { "serverId": "8d3c2f6a9b1e4c7d", "serverName": "Home Emby", "libraries": ["lib-tv", "lib-movies"], "changedAt": 1766000000000 },
+        "seerr": { "url": "https://requests.example.test", "changedAt": 1766000000000 },
+        "seerrSignIn": { "kind": "Emby", "changedAt": 1766000000000 }
+      },
+      "expect": { "plexServerId": "srv-1", "plexServerName": "Basement", "plexLibraries": null, "seerrUrl": "https://requests.example.test", "perProfile": null }
     }
   ],
   "merges": [
@@ -73,6 +83,18 @@
       "a": { "seerr": { "url": "https://later.example.test", "changedAt": 4294967296001 } },
       "b": { "seerr": { "url": "https://earlier.example.test", "changedAt": 4294967296000 } },
       "expect": { "seerrUrl": "https://later.example.test" }
+    },
+    {
+      "name": "Emby parts merge part by part beside Plex",
+      "a": {
+        "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 },
+        "emby": { "serverId": "old", "serverName": "Old", "changedAt": 1766000009000 }
+      },
+      "b": {
+        "emby": { "serverId": "new", "serverName": "New", "changedAt": 1766000001000 },
+        "seerrSignIn": { "kind": "Emby", "changedAt": 1766000001000 }
+      },
+      "expect": { "plexServerId": "srv-1", "plexServerName": "Basement", "seerrUrl": null }
     }
   ],
   "tolerance": [
@@ -118,6 +140,66 @@
         "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 }
       },
       "expect": { "plexServerId": "srv-1", "seerrUrl": null, "perProfile": null }
+    },
+    {
+      "name": "an Emby sign-in in the setup category is not part of it",
+      "doc": {
+        "emby": { "serverId": "8d3c2f6a9b1e4c7d", "serverName": "Home Emby", "changedAt": 1766000000000 },
+        "embyAccount": { "token": "fake-emby-token-not-real", "userId": "user-1", "serverId": "8d3c2f6a9b1e4c7d", "address": "http://192.168.1.20:8096", "changedAt": 1766000000000 }
+      },
+      "expect": { "plexServerId": null, "seerrUrl": null, "perProfile": null }
+    }
+  ],
+  "emby": [
+    {
+      "name": "Emby setup and the request server's sign-in",
+      "doc": {
+        "plex": { "serverId": "srv-1", "serverName": "Basement", "changedAt": 1766000000000 },
+        "emby": { "serverId": "8d3c2f6a9b1e4c7d", "serverName": "Home Emby", "libraries": ["lib-tv", "lib-movies"], "changedAt": 1766000000000 },
+        "seerr": { "url": "https://requests.example.test", "changedAt": 1766000000000 },
+        "seerrSignIn": { "kind": "Emby", "changedAt": 1766000000000 }
+      },
+      "expect": { "embyServerId": "8d3c2f6a9b1e4c7d", "embyServerName": "Home Emby", "embyLibraries": ["lib-movies", "lib-tv"], "seerrKind": "Emby" }
+    },
+    {
+      "name": "a request server shared without a kind has none",
+      "doc": { "seerr": { "url": "https://requests.example.test", "changedAt": 1766000000000 } },
+      "expect": { "embyServerId": null, "seerrKind": null }
+    },
+    {
+      "name": "a removed Emby setup reads as not set",
+      "doc": {
+        "emby": { "removed": true, "changedAt": 1766000000000 },
+        "seerrSignIn": { "kind": "Plex", "changedAt": 1766000000000 }
+      },
+      "expect": { "embyServerId": null, "embyLibraries": null, "seerrKind": "Plex" }
+    },
+    {
+      "name": "an unknown request server sign-in kind is kept as written",
+      "doc": { "seerrSignIn": { "kind": "Jellyfin", "changedAt": 1766000000000 } },
+      "expect": { "seerrKind": "Jellyfin" }
+    },
+    {
+      "name": "Emby parts of the wrong type are ignored",
+      "doc": {
+        "emby": "8d3c2f6a9b1e4c7d",
+        "seerrSignIn": ["Emby"]
+      },
+      "expect": { "embyServerId": null, "seerrKind": null }
+    },
+    {
+      "name": "the newer Emby choice wins",
+      "a": { "emby": { "serverId": "old", "serverName": "Old", "changedAt": 1766000009000 } },
+      "b": { "emby": { "serverId": "new", "serverName": "New", "changedAt": 4294967296001 } },
+      "expect": { "embyServerId": "new", "embyServerName": "New" }
+    },
+    {
+      "name": "a request server sign-in kind older than the request server reads as none",
+      "doc": {
+        "seerr": { "url": "https://later.example.test", "changedAt": 1766000009000 },
+        "seerrSignIn": { "kind": "Emby", "changedAt": 1766000000000 }
+      },
+      "expect": { "seerrKind": null }
     }
   ]
 }

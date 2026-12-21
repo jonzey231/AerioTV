@@ -38,9 +38,11 @@ extension MediaServerManager {
 }
 
 extension PlexContinueEntry {
+    /// The server this entry plays from.
+    var serverName: String { ServerRef.label(of: item.ratingKey) }
     /// The entry's play action, naming the server: "Resume from Plex", "Play S1 E3 from Plex".
     var playLabel: String {
-        PlaySourceLabel.resume(server: DetailCopy.server, positionMs: item.viewOffsetMs,
+        PlaySourceLabel.resume(server: serverName, positionMs: item.viewOffsetMs,
                                season: isShow ? item.season : nil, episode: isShow ? item.episode : nil)
     }
 }

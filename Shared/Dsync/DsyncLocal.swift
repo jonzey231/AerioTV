@@ -498,6 +498,7 @@ enum DsyncLocal {
         case .collections: return collections().map { "\($0.id)|\($0.name)|\($0.placement.rawValue)|\($0.memberIDs)" }.joined(separator: ",")
         case .profiles: return ""
         case .mediaServers: return MediaSharedStore.signature()
+        case .mediaServerAccounts: return MediaSharedStore.accountsSignature()
         }
     }
 

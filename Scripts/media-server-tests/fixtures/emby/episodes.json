@@ -1,0 +1,83 @@
+{
+  "Items": [
+    {
+      "Name": "Episode 2",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "212",
+      "Type": "Episode",
+      "IsFolder": false,
+      "MediaType": "Video",
+      "RunTimeTicks": 28200000000,
+      "SeriesId": "200",
+      "SeriesName": "Breaking Bad",
+      "SeriesPrimaryImageTag": "tag-200",
+      "SeasonId": "210",
+      "SeasonName": "Season 1",
+      "DateCreated": "2026-12-15T08:00:00.0000000Z",
+      "ImageTags": {
+        "Primary": "tag-212"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 6000000000,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "LastPlayedDate": "2026-12-19T21:00:00.0000000Z"
+      },
+      "ParentIndexNumber": 1,
+      "IndexNumber": 2
+    },
+    {
+      "Name": "Episode 1",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "211",
+      "Type": "Episode",
+      "IsFolder": false,
+      "MediaType": "Video",
+      "RunTimeTicks": 34800000000,
+      "SeriesId": "200",
+      "SeriesName": "Breaking Bad",
+      "SeriesPrimaryImageTag": "tag-200",
+      "SeasonId": "210",
+      "SeasonName": "Season 1",
+      "DateCreated": "2026-12-15T08:00:00.0000000Z",
+      "ImageTags": {
+        "Primary": "tag-211"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 1,
+        "IsFavorite": false,
+        "Played": true,
+        "LastPlayedDate": "2026-12-18T21:00:00.0000000Z"
+      },
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1
+    },
+    {
+      "Name": "Special",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "299",
+      "Type": "Episode",
+      "IsFolder": false,
+      "MediaType": "Video",
+      "RunTimeTicks": 6000000000,
+      "SeriesId": "200",
+      "SeriesName": "Breaking Bad",
+      "SeriesPrimaryImageTag": "tag-200",
+      "SeasonId": "210",
+      "SeasonName": "Season None",
+      "DateCreated": "2026-12-15T08:00:00.0000000Z",
+      "ImageTags": {
+        "Primary": "tag-299"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false
+      }
+    }
+  ],
+  "TotalRecordCount": 3
+}

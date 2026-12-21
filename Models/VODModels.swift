@@ -141,7 +141,8 @@ enum WatchlistManager {
         let isMovie = item.type != .series
         let year = Int(item.releaseYear.prefix(4))
         let name = item.name
-        Task { await MediaServerManager.shared.setPlexWatchlisted(true, title: name, year: year, isMovie: isMovie) }
+        let tmdbId = isMovie ? item.movie?.tmdbID : item.series?.tmdbID
+        Task { await MediaServerManager.shared.setWatchlisted(true, title: name, year: year, isMovie: isMovie, tmdbId: tmdbId) }
     }
 
     /// A title that came from the Plex watchlist: kept like any other, without telling Plex again.
@@ -169,7 +170,7 @@ enum WatchlistManager {
             let isMovie = row.vodType != "series"
             let year = Int(row.releaseYear.prefix(4))
             let name = row.title
-            Task { await MediaServerManager.shared.setPlexWatchlisted(false, title: name, year: year, isMovie: isMovie) }
+            Task { await MediaServerManager.shared.setWatchlisted(false, title: name, year: year, isMovie: isMovie) }
         }
         context.delete(row)
         try? context.save()

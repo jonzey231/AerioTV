@@ -29,6 +29,9 @@ enum SeerrParser {
         return (hit?["id"] as? NSNumber)?.intValue
     }
 
+    /// What `/settings/public` says the server is set up for; nil when it does not say.
+    static func mediaServerType(_ body: String) -> Int? { object(body)?.int("mediaServerType") }
+
     static func userId(_ body: String) -> Int? { object(body)?.int("id") }
 
     static func requests(_ body: String, now: Date = Date()) -> [SeerrRequestItem]? {

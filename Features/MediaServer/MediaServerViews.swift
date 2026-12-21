@@ -108,6 +108,9 @@ struct MSBadge: View {
         Text(note)
             .font(.system(size: size, weight: .bold))
             .lineLimit(1)
+            // "Media Server + Playlist" shrinks to fit a narrow poster rather than losing its end;
+            // a badge that fits is drawn at full size.
+            .minimumScaleFactor(0.75)
             .foregroundStyle(colors.ink)
             .padding(.horizontal, h).padding(.vertical, v)
             .background(colors.fill, in: Capsule())
@@ -188,14 +191,20 @@ struct MSRow<Content: View>: View {
 }
 
 extension MediaServerManager {
-    /// A Plex poster scaled by the server, or nil until the server has been reached.
+    /// A server's poster scaled by it, or nil until that server has been reached.
     func plexPoster(_ thumb: String?, width: Int = 300) -> URL? {
         guard let thumb else { return nil }
-        return currentSession?.posterURL(thumb: thumb, width: width)
+        return currentSession(tag: ServerRef.thumb(thumb).tag)?.posterURL(thumb: thumb, width: width)
     }
 
-    var plexImageHeaders: [String: String] {
-        currentSession?.playbackHeaders ?? [:]
+    /// The sign-in an image needs: that of the server its address is on, and nothing for any other
+    /// address, so one server's token never reaches another.
+    func serverImageHeaders(_ url: URL?) -> [String: String] {
+        guard let url else { return [:] }
+        for tag in setUpTags {
+            if let server = currentSession(tag: tag), ServerAddress.holds(url, base: server.baseURL) { return server.playbackHeaders }
+        }
+        return [:]
     }
 }
 

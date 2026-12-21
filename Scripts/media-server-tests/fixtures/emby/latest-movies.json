@@ -1,0 +1,26 @@
+[
+  {
+    "Name": "Dune: Part Two",
+    "ServerId": "8d3c2f6a9b1e4c7d",
+    "Id": "104",
+    "Type": "Movie",
+    "IsFolder": false,
+    "MediaType": "Video",
+    "RunTimeTicks": 99600000000,
+    "DateCreated": "2026-12-19T09:00:00.0000000Z",
+    "UserData": {
+      "PlaybackPositionTicks": 0,
+      "PlayCount": 0,
+      "IsFavorite": false,
+      "Played": false
+    },
+    "ProductionYear": 2024,
+    "ProviderIds": {
+      "Tmdb": "693134",
+      "Imdb": "tt0000001"
+    },
+    "ImageTags": {
+      "Primary": "tag-104"
+    }
+  }
+]

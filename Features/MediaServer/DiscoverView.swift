@@ -18,6 +18,8 @@ struct SeerrTitleView: View {
 
     private var current: SeerrTitle { detail?.title ?? title }
     private var plexHit: ServerItem? { m.plexItem(tmdbId: title.tmdbId, isMovie: title.isMovie) }
+    /// The title on every server that has it, in the order servers are offered.
+    private var serverCopies: [ServerItem] { plexHit.map { m.copies(of: $0) } ?? [] }
     private var action: TitleAction {
         TitleActions.of(playable: plexHit != nil, status: current.status, download: current.download)
     }
@@ -29,20 +31,23 @@ struct SeerrTitleView: View {
     /// Every place this can be watched from.
     private var plays: [DetailPlay] {
         var list: [DetailPlay] = []
-        if case .play = action, let hit = plexHit {
+        if case .play = action {
+          for hit in serverCopies {
+            let server = ServerRef.label(of: hit.ratingKey)
             if title.isMovie {
                 let resuming = hit.viewOffsetMs > 0 && hit.viewCount == 0
                 list.append(DetailPlay(
-                    label: "Play from \(DetailCopy.server)",
+                    label: "Play from \(server)",
                     detail: resuming ? DetailCopy.timeLeft(positionMs: hit.viewOffsetMs, durationMs: hit.durationMs) : nil,
                     progress: resuming ? DetailCopy.progress(positionMs: hit.viewOffsetMs, durationMs: hit.durationMs) : nil
                 ) { playing = PlexPlayTarget(item: hit, startMs: hit.viewOffsetMs) })
             } else {
-                list.append(DetailPlay(label: "Play from \(DetailCopy.server)") {
+                list.append(DetailPlay(label: "Play from \(server)") {
                     startsEpisode = true
                     episodes = hit
                 })
             }
+          }
         }
         if let copy {
             list.append(DetailPlay(label: "Play from Playlist") {
@@ -91,11 +96,13 @@ struct SeerrTitleView: View {
                 playlist?.open(copy)
             })
         }
-        if !title.isMovie, case .play = action, let hit = plexHit {
-            actions.append(DetailAction(label: "Episodes on \(DetailCopy.server)", icon: .episodes, tvRow: true) {
-                startsEpisode = false
-                episodes = hit
-            })
+        if !title.isMovie, case .play = action {
+            for hit in serverCopies {
+                actions.append(DetailAction(label: "Episodes on \(ServerRef.label(of: hit.ratingKey))", icon: .episodes, tvRow: true) {
+                    startsEpisode = false
+                    episodes = hit
+                })
+            }
         }
         if arrived {
             actions.append(DetailAction(label: "Remove from Ready to Watch", icon: .remove) { m.dismissRequest(key: title.id) })

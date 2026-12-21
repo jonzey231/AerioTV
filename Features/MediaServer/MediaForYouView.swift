@@ -151,7 +151,7 @@ struct MediaForYouRows: View {
         MSRow(title: "New in Your Library", isEmpty: arrivals.isEmpty) {
             ForEach(arrivals, id: \.item.ratingKey) { arrival in
                 Button { detail = arrival.item } label: {
-                    MSPosterCard(imageURL: m.plexPoster(arrival.item.thumb), headers: m.plexImageHeaders,
+                    MSPosterCard(imageURL: m.plexPoster(arrival.item.thumb), headers: m.serverImageHeaders(m.plexPoster(arrival.item.thumb)),
                                  title: arrival.item.title, note: arrival.label)
                 }
                 .buttonStyle(MSPosterButtonStyle())
@@ -213,7 +213,7 @@ struct MediaForYouRows: View {
                 Button {
                     playing = PlexPlayTarget(item: entry.item, startMs: entry.item.viewOffsetMs)
                 } label: {
-                    MSPosterCard(imageURL: m.plexPoster(entry.thumb), headers: m.plexImageHeaders,
+                    MSPosterCard(imageURL: m.plexPoster(entry.thumb), headers: m.serverImageHeaders(m.plexPoster(entry.thumb)),
                                  title: entry.title, subtitle: entry.subtitle, note: SourceBadge.of(onPlex: true, inPlaylist: false),
                                  progress: entry.progress)
                 }
@@ -224,7 +224,7 @@ struct MediaForYouRows: View {
                         playing = PlexPlayTarget(item: entry.item, startMs: entry.item.viewOffsetMs)
                     }
                     if entry.item.viewOffsetMs > 0 {
-                        Button(ContinueLabels.fromBeginning(server: true, named: true)) {
+                        Button(ContinueLabels.fromBeginning(server: entry.serverName, named: true)) {
                             playing = PlexPlayTarget(item: entry.item, startMs: 0)
                         }
                     }

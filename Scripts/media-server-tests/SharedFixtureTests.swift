@@ -127,6 +127,10 @@ private func reading(_ doc: SharedSetup.Doc, _ field: String) -> Any? {
     case "notifyReady": return SharedSetup.flag(doc, part: "notifyReady")
     case "playlistWatch": return SharedSetup.flag(doc, part: "playlistWatch")
     case "perProfile": return SharedSetup.flag(doc, part: SharedSetup.perProfile)
+    case "embyServerId": return SharedSetup.embyOf(doc)?.serverId
+    case "embyServerName": return SharedSetup.embyOf(doc)?.serverName
+    case "embyLibraries": return SharedSetup.embyOf(doc)?.libraries?.sorted()
+    case "seerrKind": return SharedSetup.seerrKind(doc)
     default: return "unknown field \(field)"
     }
 }
@@ -184,7 +188,25 @@ private func syncFixtureTests() {
         check(Set(merged.keys).isSuperset(of: doc.keys), "tolerate \(name): every part is kept")
         check(SharedSetup.equal(merged, SharedSetup.merge(normal, doc)), "tolerate \(name): merge order does not matter")
     }
-    check(ran >= 15, "sync cases: all read (\(ran))")
+    // Emby's setup part and the request server's sign-in kind; a case with `a` and `b` is merged first.
+    run("emby") { c, name in
+        let expect = c["expect"] as? [String: Any] ?? [:]
+        if let doc = c["doc"] as? SharedSetup.Doc {
+            expectReads(doc, expect, "emby \(name)")
+            let wire = MediaSyncWire.object(doc).map(MediaSyncWire.doc)
+            check(wire.map { SharedSetup.equal($0, doc) } ?? false, "emby \(name): survives the wire object")
+            return
+        }
+        let a = c["a"] as? SharedSetup.Doc ?? [:], b = c["b"] as? SharedSetup.Doc ?? [:]
+        let ab = SharedSetup.merge(a, b)
+        check(SharedSetup.equal(ab, SharedSetup.merge(b, a)), "emby \(name): order does not matter")
+        expectReads(ab, expect, "emby \(name)")
+    }
+    let groups = root.keys.filter { !["about", "version"].contains($0) }.sorted()
+    eq(groups, ["emby", "merges", "reads", "tolerance"], "sync cases: every group is run")
+    let all = groups.reduce(0) { $0 + ((root[$1] as? [Any])?.count ?? 0) }
+    eq(ran + knownSyncDifferences.count, all, "sync cases: every case is run")
+    check(ran >= 25, "sync cases: all read (\(ran))")
     print("sync cases: \(ran) run, \(knownSyncDifferences.count) known differences")
 }
 

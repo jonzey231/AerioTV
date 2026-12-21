@@ -8,6 +8,8 @@ struct PlexMediaSession: MediaServerSession {
     let serverId: String
     let libraryKeys: [String]?
 
+    var kind: ServerKind { .plex }
+    var baseURL: String { link.connection.uri }
     var route: ServerRoute { PlexAccess.route(link.connection) }
     var serverHasPass: Bool { link.serverHasPass }
 

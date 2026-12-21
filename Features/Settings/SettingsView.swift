@@ -44,7 +44,7 @@ struct SettingsView: View {
     /// Plex and Seerr: the Media Server row's subtitle follows what is connected.
     @ObservedObject private var mediaServer = MediaServerManager.shared
     private var mediaServerSubtitle: String {
-        MediaServerCopy.subtitle(plex: mediaServer.plexConnected, seerr: mediaServer.seerrConnected)
+        MediaServerCopy.subtitle(plex: mediaServer.plexConnected, emby: mediaServer.embyConnected, seerr: mediaServer.seerrConnected)
     }
     private var isChild: Bool { profileManager.activeRoleNow == .child }
     private func shows(_ d: SettingsDestination) -> Bool {

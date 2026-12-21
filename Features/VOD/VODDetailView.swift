@@ -376,6 +376,9 @@ struct VODDetailView: View {
         titleSources.requestAction.flatMap { DetailCopy.statusCard($0, now: Date()) }
     }
 
+    /// The title on every server that has it, in the order servers are offered.
+    private var serverCopies: [ServerItem] { plexCopy.map { mediaServer.copies(of: $0) } ?? [] }
+
     private var detailPlays: [DetailPlay] {
         var plays: [DetailPlay] = []
         if item.type == .movie {
@@ -394,10 +397,10 @@ struct VODDetailView: View {
                 guard let url, let movie, !isResolvingURL else { return }
                 Task { await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name)) }
             })
-            if let copy = plexCopy {
+            for copy in serverCopies {
                 let resuming = copy.viewOffsetMs > 0 && copy.viewCount == 0
                 plays.append(DetailPlay(
-                    label: "Play from \(DetailCopy.server)",
+                    label: "Play from \(ServerRef.label(of: copy.ratingKey))",
                     detail: resuming ? DetailCopy.timeLeft(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil,
                     progress: resuming ? DetailCopy.progress(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil
                 ) { plexPlaying = PlexPlayTarget(item: copy, startMs: copy.viewOffsetMs) })
@@ -409,10 +412,10 @@ struct VODDetailView: View {
                 // TV keeps a button to stand on while the episodes load.
                 plays.append(DetailPlay(label: isLoadingDetail ? "Loading…" : playLabel("Play")) {})
             }
-            if let next = titleSources.serverNext {
+            for next in titleSources.serverNext {
                 let ep = next.item
                 plays.append(DetailPlay(
-                    label: "\(next.resuming ? "Resume" : "Play") S\(ep.season ?? 0) E\(ep.episode ?? 0) from \(DetailCopy.server)"
+                    label: "\(next.resuming ? "Resume" : "Play") S\(ep.season ?? 0) E\(ep.episode ?? 0) from \(ServerRef.label(of: ep.ratingKey))"
                 ) { plexPlaying = PlexPlayTarget(item: ep, startMs: ep.viewOffsetMs) })
             }
         }
@@ -447,8 +450,10 @@ struct VODDetailView: View {
             WatchlistManager.toggle(item)
             watchlisted = WatchlistManager.contains(item)
         })
-        if item.type == .series, let copy = plexCopy {
-            list.append(DetailAction(label: "Episodes on \(DetailCopy.server)", icon: .episodes) { plexEpisodes = copy })
+        if item.type == .series {
+            for copy in serverCopies {
+                list.append(DetailAction(label: "Episodes on \(ServerRef.label(of: copy.ratingKey))", icon: .episodes) { plexEpisodes = copy })
+            }
         }
         if titleSources.requestAction == .request, mediaServer.mayRequest, let title = titleSources.requestTitle {
             list.append(DetailAction(label: DetailCopy.getOnServer, icon: .request, accent: true, tvRow: true) {
@@ -482,7 +487,7 @@ struct VODDetailView: View {
         return list
     }
 
-    /// Takes this title off Continue Watching, here and for Plex's copy. Nil when it is not there.
+    /// Takes this title off Continue Watching, here and for the servers' copies. Nil when it is not there.
     private var removeFromContinue: (() -> Void)? {
         let copy = plexCopy
         if item.type == .movie {
@@ -515,7 +520,7 @@ struct VODDetailView: View {
     /// Reloads what Plex and the request server add whenever the library or a request moves on.
     private var titleSourcesKey: String {
         let requests = mediaServer.openRequests.map { "\($0.title.key)\($0.percent ?? -1)" }.joined(separator: ",")
-        return "\(titleTMDBID ?? "")|\(mediaServer.libraryLoaded)|\(mediaServer.plexMovies.count)|\(mediaServer.plexShows.count)|\(requests)|\(seriesProgressRows.isEmpty)"
+        return "\(titleTMDBID ?? "")|\(mediaServer.libraryLoaded)|\(mediaServer.plexMovies.count)|\(mediaServer.plexShows.count)|\(mediaServer.severalRead)|\(requests)|\(seriesProgressRows.isEmpty)"
     }
 
     #if os(iOS)
@@ -2333,7 +2338,7 @@ struct VODDetailView: View {
 
     /// Lets Plex, when connected, find its copy of this title so progress is reported and resumed.
     private func noteMediaServerOpened() {
-        guard MediaServerManager.shared.plexConnected else { return }
+        guard MediaServerManager.shared.serverConnected else { return }
         switch item.type {
         case .movie:
             let movie = fullMovie ?? item.movie

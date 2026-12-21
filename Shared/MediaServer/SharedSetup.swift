@@ -2,7 +2,8 @@ import Foundation
 
 /// The media server setup that travels between devices: the `mediaServers` category of Dispatcharr
 /// Sync (docs/DispatcharrSyncSchema.md section 4.14). No sign-ins and nothing platform-specific:
-/// Dispatcharr Sync adds a profile's Plex sign-in beside it (`plexAccount`), never stored here.
+/// Dispatcharr Sync adds a profile's Plex sign-in beside it (`plexAccount`), and carries its Emby
+/// sign-in in a category of its own (`embyAccount`, section 4.15). Neither is ever stored here.
 /// Each part carries the time it was last changed (Unix seconds), so the newest change wins part by
 /// part and a disconnect stays disconnected. Fields this version does not know are kept.
 /// Ported from the Android app (core/media/share/SharedSetup.kt).
@@ -13,6 +14,10 @@ enum SharedSetup {
     static let seerr = "seerr"
     static let perProfile = "perProfile"
     static let plexAccount = "plexAccount"
+    static let emby = "emby"
+    /// Which sign-in the request server takes, beside `seerr`, which older apps rewrite without it.
+    static let seerrSignIn = "seerrSignIn"
+    static let embyAccount = "embyAccount"
     private static let changed = "changedAt"
     private static let removedKey = "removed"
     private static let known: [String: Set<String>] = [
@@ -22,6 +27,10 @@ enum SharedSetup {
         "notifyReady": ["on", changed],
         "playlistWatch": ["on", changed],
         "perProfile": ["on", changed],
+        "emby": ["serverId", "serverName", "libraries", removedKey, changed],
+        "seerrSignIn": ["kind", changed],
+        "embyAccount": ["token", "userId", "userName", "serverId", "serverName", "address", "libraries",
+                        "seerrSession", removedKey, changed],
         "plexAccount": ["token", "name", "hasPass", "serverId", "libraries", removedKey, changed],
     ]
 
@@ -48,6 +57,48 @@ enum SharedSetup {
         let libs = (part["libraries"] as? [Any])?.compactMap { $0 as? String }
         return Account(token: token, name: part.str("name") ?? "", hasPass: part["hasPass"] as? Bool ?? false,
                        serverId: part.str("serverId"), libraries: libs.map(Set.init))
+    }
+
+    /// One profile's Emby sign-in as it travels: the token the server returned (never a password),
+    /// the server's address, and the request server's session when that was signed in to with it.
+    struct EmbyAccount: Equatable, CustomStringConvertible {
+        let token: String
+        let userId: String
+        let userName: String
+        let serverId: String
+        let serverName: String
+        let address: String
+        let libraries: Set<String>?
+        var seerrSession: String? = nil
+
+        /// Never print the token, the address or the session.
+        var description: String { "EmbyAccount(server \(serverId))" }
+    }
+
+    static func embyAccountEntry(_ value: EmbyAccount, changedAt: Int64) -> Doc {
+        var o: Doc = ["token": value.token, "userId": value.userId, "userName": value.userName,
+                      "serverId": value.serverId, "serverName": value.serverName, "address": value.address,
+                      changed: changedAt]
+        if let libs = value.libraries { o["libraries"] = libs.sorted() }
+        if let session = value.seerrSession { o["seerrSession"] = session }
+        return o
+    }
+
+    /// nil for a sign-out, or a part missing what a sign-in needs.
+    static func embyAccount(_ part: Doc) -> EmbyAccount? {
+        if part[removedKey] as? Bool == true { return nil }
+        guard let token = part.str("token"), let user = part.str("userId"),
+              let server = part.str("serverId"), let address = part.str("address") else { return nil }
+        let libs = (part["libraries"] as? [Any])?.compactMap { $0 as? String }
+        return EmbyAccount(token: token, userId: user, userName: part.str("userName") ?? "", serverId: server,
+                           serverName: part.str("serverName") ?? "Emby", address: address,
+                           libraries: libs.map(Set.init), seerrSession: part.str("seerrSession"))
+    }
+
+    /// Whether another device's sign-in (or sign-out) is taken over this one's: it is newer, or
+    /// nothing was ever set here.
+    static func takes(remoteAt: Int64, localAt: Int64, signedInHere: Bool) -> Bool {
+        remoteAt > localAt || (!signedInHere && localAt == 0)
     }
 
     static func changedAt(_ part: Doc) -> Int64 { stamp(part) }
@@ -86,6 +137,11 @@ enum SharedSetup {
         if let libs = value.libraries { o["libraries"] = libs.sorted() }
         return o
     }
+
+    /// The Emby server and library choice, like `Plex`.
+    static func embyEntry(_ value: Plex, changedAt: Int64) -> Doc { plexEntry(value, changedAt: changedAt) }
+
+    static func seerrSignInEntry(kind: String, changedAt: Int64) -> Doc { ["kind": kind, changed: changedAt] }
 
     static func seerrEntry(url: String, changedAt: Int64) -> Doc { ["url": url, changed: changedAt] }
     static func removedEntry(changedAt: Int64) -> Doc { [removedKey: true, changed: changedAt] }
@@ -136,9 +192,21 @@ enum SharedSetup {
 
     static func isRemoved(_ doc: Doc, part: String) -> Bool { (doc[part] as? Doc)?[removedKey] as? Bool == true }
 
-    static func plexOf(_ doc: Doc) -> Plex? {
-        if isRemoved(doc, part: plex) { return nil }
-        guard let o = doc[plex] as? Doc, let id = o.str("serverId") else { return nil }
+    static func plexOf(_ doc: Doc) -> Plex? { choice(doc, part: plex) }
+
+    static func embyOf(_ doc: Doc) -> Plex? { choice(doc, part: emby) }
+
+    /// "Plex" or "Emby"; nil when not known (Plex). A kind older than the `seerr` part was written
+    /// for an earlier request server, by an app that does not write kinds.
+    static func seerrKind(_ doc: Doc) -> String? {
+        guard let part = doc[seerrSignIn] as? Doc else { return nil }
+        if stamp(part) < ((doc[seerr] as? Doc).map(stamp) ?? 0) { return nil }
+        return part.str("kind")
+    }
+
+    private static func choice(_ doc: Doc, part: String) -> Plex? {
+        if isRemoved(doc, part: part) { return nil }
+        guard let o = doc[part] as? Doc, let id = o.str("serverId") else { return nil }
         let libs = (o["libraries"] as? [Any])?.compactMap { $0 as? String }
         return Plex(serverId: id, serverName: o.str("serverName") ?? "", libraries: libs.map(Set.init))
     }

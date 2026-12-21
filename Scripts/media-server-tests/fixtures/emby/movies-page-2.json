@@ -1,0 +1,25 @@
+{
+  "Items": [
+    {
+      "Name": "Home Video",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "103",
+      "Type": "Movie",
+      "IsFolder": false,
+      "MediaType": "Video",
+      "RunTimeTicks": 1200000000,
+      "DateCreated": "2026-11-02T18:00:00.0000000Z",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false
+      },
+      "ProviderIds": {
+        "Imdb": "tt0000002"
+      },
+      "ImageTags": {}
+    }
+  ],
+  "TotalRecordCount": 3
+}

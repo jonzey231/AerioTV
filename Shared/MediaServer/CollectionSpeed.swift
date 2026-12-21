@@ -48,7 +48,7 @@ enum CollectionWarmup {
     static func mayBuild(playing: Bool) -> Bool { !playing }
 }
 
-/// The Plex library indexed once, for badging a long list card by card as it draws. The same
+/// The media server library indexed once, for badging a long list card by card as it draws. The same
 /// rules as a single lookup: a TMDB id first, else a cleaned name and year that only one title has,
 /// and never a title whose own TMDB id says it is another.
 struct PlexCopyIndex {
@@ -63,7 +63,10 @@ struct PlexCopyIndex {
             if let id = item.tmdbId, !id.isEmpty, byTMDB[id] == nil { byTMDB[id] = i }
             guard let year = item.year else { continue }
             let key = clean(item.title) + "|\(year)"
-            byName[key] = byName[key] == nil ? i : -1
+            guard let earlier = byName[key] else { byName[key] = i; continue }
+            // The same title on another server is no clash: the first server's copy stands for it.
+            if earlier >= 0, ServerRef.tag(of: items[earlier].ratingKey) != ServerRef.tag(of: item.ratingKey) { continue }
+            byName[key] = -1
         }
     }
 

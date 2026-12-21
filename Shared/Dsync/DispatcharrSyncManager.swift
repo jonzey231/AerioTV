@@ -848,7 +848,7 @@ final class DispatcharrSyncManager: ObservableObject {
     /// Per-item choices: data keys follow their item's on/off; settings is gated per name.
     /// Profiles: written and applied by the local Admin or Standard profile only.
     private func enabled(_ key: DsyncKey, _ s: DsyncSession) -> Bool {
-        if key == .settings || key == .mediaServers { return true }
+        if key == .settings || key == .mediaServers || key == .mediaServerAccounts { return true }
         if let item = DsyncItemCatalog.itemForDsync(key.suffix), DsyncLocal.scopes()[item.id] == .off { return false }
         return key == .profiles ? isAdmin(s) : true
     }
@@ -2045,6 +2045,9 @@ final class DispatcharrSyncManager: ObservableObject {
             let remote = base.map { DsyncLocal.mediaDoc($0) } ?? [:]
             let merged = await MediaServerManager.shared.outgoingShared(base: remote, isBase: isBase(s))
             return merged.flatMap { DsyncLocal.mediaObject($0) }
+        case .mediaServerAccounts:
+            let merged = MediaServerManager.shared.outgoingAccounts(base: base.map { DsyncLocal.mediaDoc($0) } ?? [:], isBase: isBase(s))
+            return merged.flatMap { DsyncLocal.mediaObject($0) }
         case .profiles:
             return await buildProfiles(s, base)
         }
@@ -2130,6 +2133,9 @@ final class DispatcharrSyncManager: ObservableObject {
             return with(DsyncPayloads.encodeReminders(env.data, DsyncGate.remindersUnion(local, remote), now: Self.nowS()))
         case .mediaServers:
             let merged = await MediaServerManager.shared.outgoingShared(base: DsyncLocal.mediaDoc(env.data), isBase: isBase(s))
+            return with(merged.flatMap { DsyncLocal.mediaObject($0) } ?? env.data)
+        case .mediaServerAccounts:
+            let merged = MediaServerManager.shared.outgoingAccounts(base: DsyncLocal.mediaDoc(env.data), isBase: isBase(s))
             return with(merged.flatMap { DsyncLocal.mediaObject($0) } ?? env.data)
         default:
             return env
@@ -2229,9 +2235,18 @@ final class DispatcharrSyncManager: ObservableObject {
                                   placement: $0.placement == "b" ? .beginning : .end)
             })
         case .mediaServers:
-            // Applying is not a change made here. A newer change held here is sent back.
+            // Applying is not a change made here. A newer change held here is sent back. Taking a
+            // sign-in can move the other media server category too, which is not a change either.
             s.suppressUntil[key] = Self.nowMs() + DsyncTiming.SUPPRESS_MS
+            s.suppressUntil[.mediaServerAccounts] = Self.nowMs() + DsyncTiming.SUPPRESS_MS
             if await MediaServerManager.shared.receiveSync(DsyncLocal.mediaDoc(d), isBase: isBase(s)) {
+                setDirty(s, key, true)
+                schedule(s, key, 0)
+            }
+        case .mediaServerAccounts:
+            s.suppressUntil[key] = Self.nowMs() + DsyncTiming.SUPPRESS_MS
+            s.suppressUntil[.mediaServers] = Self.nowMs() + DsyncTiming.SUPPRESS_MS
+            if await MediaServerManager.shared.receiveAccounts(DsyncLocal.mediaDoc(d), isBase: isBase(s)) {
                 setDirty(s, key, true)
                 schedule(s, key, 0)
             }

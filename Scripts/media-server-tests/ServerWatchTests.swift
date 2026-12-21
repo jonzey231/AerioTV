@@ -1,0 +1,177 @@
+// What the servers are told while a title is watched: every server that has it, in order, with
+// nothing after a stop, and what is held when one does not answer (Android MediaServerWatch).
+
+import Foundation
+
+/// A `ServerWatch` over made-up servers.
+@MainActor private final class WatchRig {
+    let servers: [String: FakeServer]
+    var library = MultiServerLibrary()
+    var ids: [String: String]
+    var now: Int64 = 1_000_000
+    var saved: [[PendingReports.Report]] = []
+    /// Servers that cannot be reached at all.
+    var unreachable = Set<String>()
+    lazy var watch = ServerWatch(ServerWatch.Host(
+        library: { self.library },
+        session: { tag in self.unreachable.contains(tag) ? nil : self.servers[tag].map { TaggedSession($0) } },
+        serverIds: { self.ids },
+        nowMs: { self.now },
+        save: { self.saved.append($0) }))
+
+    init(_ servers: [FakeServer]) async {
+        self.servers = Dictionary(uniqueKeysWithValues: servers.map { (TaggedSession($0).tag, $0) })
+        ids = Dictionary(uniqueKeysWithValues: servers.map { (TaggedSession($0).tag, $0.serverId) })
+        library = await libraryOf(servers)
+        servers.forEach { $0.clearCalls() }
+    }
+}
+
+@MainActor func serverWatchTests() async {
+    let minute: Int64 = 60_000
+
+    // MARK: One server costs exactly what it did
+
+    let plex = FakeServer(movies: [aMovie("1", tmdb: "5")], shows: [aShow("9", tmdb: "77")], episodes: ["9": [anEpisode("91", of: "9", 1, 1)]])
+    let one = await WatchRig([plex])
+    let film = WatchedTitle(aMovie("1", tmdb: "5"))
+    await one.watch.report(film, state: "playing", positionMs: 10, durationMs: 100 * minute).value
+    await one.watch.report(film, state: "paused", positionMs: 20, durationMs: 100 * minute).value
+    await one.watch.report(film, state: "stopped", positionMs: 30, durationMs: 100 * minute).value
+    eq(plex.calls, ["playing 1 10", "paused 1 20", "stopped 1 30"], "one call a report")
+    plex.clearCalls()
+    await one.watch.report(film, state: "stopped", positionMs: 95 * minute, durationMs: 100 * minute).value
+    eq(plex.calls, ["stopped 1 \(95 * minute)", "watched 1"], "a stop near the end also marks it watched")
+    plex.clearCalls()
+    await one.watch.report(WatchedTitle(anEpisode("91", of: "9", 1, 1)), state: "playing", positionMs: 1, durationMs: 40 * minute).value
+    eq(plex.calls, ["playing 91 1"], "an episode asks nothing extra")
+    eq(one.saved.count, 0, "nothing is held")
+    plex.clearCalls()
+    let copy = WatchedTitle(key: "1", durationMs: 100 * minute, checksLength: true)
+    await one.watch.report(copy, state: "playing", positionMs: 5, durationMs: 60 * minute).value
+    eq(plex.calls, [], "a playlist file of another length says nothing about where")
+    await one.watch.report(copy, state: "stopped", positionMs: 59 * minute, durationMs: 60 * minute).value
+    eq(plex.calls, ["watched 1"], "only that it was watched")
+
+    // MARK: Every server that has the title
+
+    let emby = FakeServer(.emby, id: "emby-a1", movies: [aMovie("50", tmdb: "5"), aMovie("51", tmdb: "6", minutes: 200)],
+                          shows: [aShow("60", tmdb: "77"), aShow("70", tmdb: "78")],
+                          episodes: ["60": [anEpisode("61", of: "60", 1, 1), anEpisode("62", of: "60", 1, 2), anEpisode("63", of: "60", 1, 3), anEpisode("64", of: "60", 1, 3)]])
+    let plex2 = FakeServer(movies: [aMovie("1", tmdb: "5"), aMovie("2", tmdb: "6"), aMovie("3")], shows: [aShow("9", tmdb: "77")])
+    let two = await WatchRig([plex2, emby])
+    await two.watch.report(film, state: "playing", positionMs: 10, durationMs: 100 * minute).value
+    eq(plex2.calls, ["playing 1 10"], "the title's own server")
+    eq(emby.calls, ["playing 50 10"], "and the other, under its own key")
+    await two.watch.report(film, state: "stopped", positionMs: 95 * minute, durationMs: 100 * minute).value
+    eq(emby.calls.suffix(2), ["stopped 50 \(95 * minute)", "watched 50"], "both are told it was watched")
+    plex2.clearCalls(); emby.clearCalls()
+    let long = WatchedTitle(aMovie("2", tmdb: "6"))
+    await two.watch.report(long, state: "playing", positionMs: 10, durationMs: 100 * minute).value
+    eq(emby.calls, [], "a copy of another length is not told where")
+    await two.watch.report(long, state: "stopped", positionMs: 95 * minute, durationMs: 100 * minute).value
+    eq(emby.calls, ["watched 51"], "but is told it was watched")
+    plex2.clearCalls(); emby.clearCalls()
+    await two.watch.report(WatchedTitle(aMovie("3")), state: "playing", positionMs: 10, durationMs: 100 * minute).value
+    check(emby.calls.isEmpty && plex2.calls == ["playing 3 10"], "a title only one server has goes to it alone")
+
+    plex2.clearCalls(); emby.clearCalls()
+    let first = WatchedTitle(anEpisode("91", of: "9", 1, 1))
+    await two.watch.report(first, state: "playing", positionMs: 10, durationMs: 40 * minute).value
+    await two.watch.report(first, state: "playing", positionMs: 20, durationMs: 40 * minute).value
+    eq(emby.calls, ["episodes 60", "playing 61 10", "playing 61 20"], "an episode's other copy is looked for once per playback")
+    await two.watch.report(first, state: "stopped", positionMs: 30, durationMs: 40 * minute).value
+    emby.clearCalls()
+    await two.watch.report(WatchedTitle(anEpisode("93", of: "9", 1, 3)), state: "playing", positionMs: 10, durationMs: 40 * minute).value
+    eq(emby.calls, ["episodes 60"], "a number listed twice is no sure copy")
+    emby.clearCalls(); plex2.clearCalls()
+    await two.watch.mark(first, watched: true).value
+    check(emby.calls == ["episodes 60", "watched 61"] && plex2.calls == ["watched 91"], "a mark goes to both")
+
+    // A server that does not answer the look-up is asked again with the next report.
+    emby.clearCalls(); emby.setSilent(true)
+    await two.watch.report(first, state: "playing", positionMs: 10, durationMs: 40 * minute).value
+    emby.setSilent(false)
+    await two.watch.report(first, state: "playing", positionMs: 20, durationMs: 40 * minute).value
+    eq(emby.calls, ["episodes 60", "episodes 60", "playing 61 20"], "looked for again once it answers")
+    await two.watch.report(first, state: "stopped", positionMs: 30, durationMs: 40 * minute).value
+
+    // MARK: Order
+
+    let gate = Gate(2)
+    let asked = Counter()
+    let slow = FakeServer(movies: [aMovie("1", tmdb: "5")], delay: { if $0 == "playing 1 1" { asked.bump(); await gate.arrive() } })
+    let queue = await WatchRig([slow])
+    // The first is under way before the rest are made.
+    let under = queue.watch.report(film, state: "playing", positionMs: 1, durationMs: 100 * minute)
+    for _ in 0..<2_000 where asked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
+    let tasks = [
+        under,
+        queue.watch.report(film, state: "playing", positionMs: 2, durationMs: 100 * minute),
+        queue.watch.report(film, state: "paused", positionMs: 3, durationMs: 100 * minute),
+        queue.watch.report(film, state: "stopped", positionMs: 4, durationMs: 100 * minute),
+    ]
+    await gate.arrive()
+    for task in tasks { await task.value }
+    eq(slow.calls.first, "playing 1 1", "what was under way finishes")
+    eq(slow.calls.last, "stopped 1 4", "nothing follows the stop")
+    check(!slow.calls.contains("playing 1 2") && !slow.calls.contains("paused 1 3"), "what was overtaken while waiting is dropped")
+    slow.clearCalls()
+    let stopThenPlay = [queue.watch.report(film, state: "stopped", positionMs: 5, durationMs: 100 * minute),
+                        queue.watch.report(film, state: "playing", positionMs: 6, durationMs: 100 * minute)]
+    for task in stopThenPlay { await task.value }
+    eq(slow.calls, ["stopped 1 5", "playing 1 6"], "a stop is never dropped, and playing again follows it")
+
+    // MARK: Held reports
+
+    let away = FakeServer(movies: [aMovie("1", tmdb: "5"), aMovie("2", tmdb: "6")])
+    let near = FakeServer(.emby, id: "emby-a1", movies: [aMovie("50", tmdb: "5"), aMovie("51", tmdb: "6", minutes: 200)])
+    let held = await WatchRig([away, near])
+    held.unreachable = ["plex"]
+    await held.watch.report(film, state: "playing", positionMs: 10, durationMs: 100 * minute).value
+    eq(held.watch.pending, [], "a missed progress report is not held")
+    await held.watch.report(film, state: "stopped", positionMs: 30, durationMs: 100 * minute).value
+    eq(held.watch.pending, [PendingReports.Report(serverId: "srv", ratingKey: "1", positionMs: 30, durationMs: 100 * minute, watched: nil, atMs: held.now)],
+       "a missed stop is held for the server that missed it")
+    eq(near.calls, ["playing 50 10", "stopped 50 30"], "the other got it")
+    eq(held.saved.last, held.watch.pending, "and it is saved")
+    held.unreachable = ["emby-a1"]
+    await held.watch.report(long, state: "stopped", positionMs: 95 * minute, durationMs: 100 * minute).value
+    eq(held.watch.pending.last, PendingReports.Report(serverId: "emby-a1", ratingKey: "emby-a1:51", positionMs: 0, durationMs: 200 * minute, watched: true, atMs: held.now),
+       "a copy of another length is held as watched, under its global key")
+    away.setSilent(true)
+    await held.watch.mark(long, watched: false).value
+    check(held.watch.pending.contains { $0.ratingKey == "2" && $0.watched == false }, "a missed mark is held")
+    eq(held.watch.pending.count, 3, "one held report a title and server")
+
+    await held.watch.sendPending { _ in 0 }
+    eq(held.watch.pending.count, 3, "servers that still do not answer keep theirs")
+    away.setSilent(false); away.clearCalls()
+    let before = held.saved.count
+    await held.watch.sendPending { _ in 0 }
+    eq(away.calls, ["stopped 1 30", "unwatched 2"], "sent once the server is back")
+    eq(held.watch.pending.map(\.ratingKey), ["emby-a1:51"], "the other server's still waits")
+    eq(held.saved.count, before + 1, "saved once")
+    near.clearCalls()
+    held.unreachable = []
+    await held.watch.mark(WatchedTitle(aMovie("emby-a1:51", tmdb: "6", minutes: 200)), watched: true).value
+    eq(held.watch.pending, [], "a mark that gets through lets go of what was held")
+
+    held.watch.reset(pending: [
+        PendingReports.Report(serverId: "srv", ratingKey: "1", positionMs: 30, durationMs: 1, watched: nil, atMs: held.now),
+        PendingReports.Report(serverId: "old-server", ratingKey: "2", positionMs: 30, durationMs: 1, watched: nil, atMs: held.now),
+        PendingReports.Report(serverId: "emby-b2", ratingKey: "emby-b2:7", positionMs: 30, durationMs: 1, watched: nil, atMs: held.now),
+    ])
+    held.ids = [:]
+    await held.watch.sendPending { _ in 0 }
+    eq(held.watch.pending.count, 3, "with no server readable now, nothing is let go")
+    held.ids = ["plex": "srv", "emby-a1": "emby-a1"]
+    away.clearCalls()
+    await held.watch.sendPending { _ in 2_000 }
+    check(held.watch.pending.isEmpty && away.calls.isEmpty, "seen since, or for a server no longer set up: dropped unsent")
+    await held.watch.sendPending { _ in 0 }
+    held.ids = [:]
+    held.unreachable = ["plex", "emby-a1"]
+    await held.watch.report(film, state: "stopped", positionMs: 30, durationMs: 100 * minute).value
+    eq(held.watch.pending, [], "a server signed out of meanwhile holds nothing")
+}

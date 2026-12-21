@@ -30,8 +30,24 @@ struct SeerrClient: Sendable {
     let baseURL: String
 
     func signIn(plexToken: String) async -> SeerrSignIn {
-        let body = try? JSONSerialization.data(withJSONObject: ["authToken": plexToken])
-        guard let response = await send("POST", "/auth/plex", session: nil, body: body) else { return .unreachable }
+        await signIn("/auth/plex", ["authToken": plexToken])
+    }
+
+    /// Signs in with the Emby account. The password is sent once and never kept. Seerr and
+    /// Jellyseerr take Emby's sign-in at the Jellyfin address.
+    func signIn(embyUser: String, password: String) async -> SeerrSignIn {
+        await signIn("/auth/jellyfin", ["username": embyUser, "password": password])
+    }
+
+    /// Which media server the request server is set up for (`MediaServerCopy.seerrRefusedEmby`).
+    func mediaServerType() async -> Int? {
+        guard let r = await send("GET", "/settings/public", session: nil), (200...299).contains(r.status) else { return nil }
+        return SeerrParser.mediaServerType(r.body)
+    }
+
+    private func signIn(_ path: String, _ fields: [String: String]) async -> SeerrSignIn {
+        let body = try? JSONSerialization.data(withJSONObject: fields)
+        guard let response = await send("POST", path, session: nil, body: body) else { return .unreachable }
         let session = Self.sessionCookie(response.setCookie)
         if (200...299).contains(response.status), let session { return .ok(session: session) }
         if response.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") || response.body.contains("error code: 1010") { return .blocked }

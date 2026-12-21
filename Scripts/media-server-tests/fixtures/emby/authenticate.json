@@ -1,0 +1,20 @@
+{
+  "User": {
+    "Name": "alex",
+    "ServerId": "8d3c2f6a9b1e4c7d",
+    "Id": "user-1",
+    "PrimaryImageTag": "img-u1",
+    "HasPassword": true,
+    "HasConfiguredPassword": true
+  },
+  "SessionInfo": {
+    "Id": "session-1",
+    "UserId": "user-1",
+    "UserName": "alex",
+    "Client": "AerioTV",
+    "DeviceName": "Android TV",
+    "DeviceId": "device-1"
+  },
+  "AccessToken": "token-secret",
+  "ServerId": "8d3c2f6a9b1e4c7d"
+}

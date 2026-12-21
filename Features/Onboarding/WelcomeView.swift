@@ -254,7 +254,7 @@ struct WelcomeView: View {
 
     /// The media server step, unless this device is for children only or already connected.
     private func toMediaServerStep(_ pid: String?, _ why: String) {
-        if MediaSetupRules.shows(childOnly: childOnly, plexConnected: MediaServerManager.shared.plexConnected) {
+        if MediaSetupRules.shows(childOnly: childOnly, connected: MediaServerManager.shared.serverConnected) {
             debugLog("[SYNC] chain: media server step (\(why))")
             stage = .mediaServer(pid)
             return

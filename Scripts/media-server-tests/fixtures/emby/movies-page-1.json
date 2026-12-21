@@ -1,0 +1,55 @@
+{
+  "Items": [
+    {
+      "Name": "Arrival",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "101",
+      "Type": "Movie",
+      "IsFolder": false,
+      "MediaType": "Video",
+      "RunTimeTicks": 69420000000,
+      "DateCreated": "2026-11-02T18:00:00.0000000Z",
+      "UserData": {
+        "PlaybackPositionTicks": 12000000000,
+        "PlayCount": 0,
+        "IsFavorite": false,
+        "Played": false,
+        "LastPlayedDate": "2026-12-18T20:30:00.0000000Z"
+      },
+      "ProductionYear": 2016,
+      "ProviderIds": {
+        "Tmdb": "329865",
+        "Imdb": "tt0000001"
+      },
+      "ImageTags": {
+        "Primary": "tag-101"
+      }
+    },
+    {
+      "Name": "Am\u00e9lie",
+      "ServerId": "8d3c2f6a9b1e4c7d",
+      "Id": "102",
+      "Type": "Movie",
+      "IsFolder": false,
+      "MediaType": "Video",
+      "RunTimeTicks": 73200000000,
+      "DateCreated": "2026-11-02T18:00:00.0000000Z",
+      "UserData": {
+        "PlaybackPositionTicks": 0,
+        "PlayCount": 2,
+        "IsFavorite": false,
+        "Played": true,
+        "LastPlayedDate": "2026-10-01T10:00:00.0000000Z"
+      },
+      "ProductionYear": 2001,
+      "ProviderIds": {
+        "Tmdb": "194",
+        "Imdb": "tt0000001"
+      },
+      "ImageTags": {
+        "Primary": "tag-102"
+      }
+    }
+  ],
+  "TotalRecordCount": 3
+}
