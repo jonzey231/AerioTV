@@ -992,6 +992,10 @@ struct VODDetailView: View {
     #if os(tvOS)
     /// The episode card that holds focus (drives "In this episode").
     @FocusState private var focusedEpisodeID: String?
+    /// The season pill that holds focus.
+    @FocusState private var focusedSeason: Int?
+    /// Focus was last above the episode strip, so the strip is about to be entered from there.
+    @State private var aboveStrip = true
     /// Last episode card that held focus. The people strip keys off this,
     /// not the live focus: keyed off focus it unmounted the instant focus
     /// left the card, so Down from a card had nowhere to land (Logan
@@ -1060,12 +1064,15 @@ struct VODDetailView: View {
                                         .scaledFont(.system(size: 22, weight: .medium))
                                 }
                                 .buttonStyle(MoviesPillStyle(isSelected: selectedSeason == idx))
+                                .focused($focusedSeason, equals: idx)
                             }
                         }
                         .padding(.horizontal, 56)
                         .padding(.vertical, 12)
                     }
                     .focusSection()
+                    // Up or Down into the row lands on the season being shown.
+                    .defaultFocus($focusedSeason, selectedSeason, priority: .userInitiated)
                 } else {
                     Text("Episodes")
                         .scaledFont(.headlineSmall)
@@ -1099,15 +1106,27 @@ struct VODDetailView: View {
                         .padding(.vertical, 36)
                     }
                     .focusSection()
+                    // Down into the strip lands on the episode to watch next; Up from the cast
+                    // returns to the card that was left.
+                    .defaultFocus($focusedEpisodeID, stripEntryID(episodes), priority: .userInitiated)
                 }
             }
             .padding(.top, 4)
-            .onChange(of: focusedEpisodeID) { _, id in if let id { peopleEpisodeID = id } }
+            .onChange(of: focusedEpisodeID) { _, id in
+                if let id { peopleEpisodeID = id; aboveStrip = false }
+            }
+            .onChange(of: focusedSeason) { _, season in if season != nil { aboveStrip = true } }
+            .onChange(of: playFocused) { _, focused in if focused { aboveStrip = true } }
             .onChange(of: selectedSeason) { _, _ in peopleEpisodeID = nil }
             .task(id: "\(seriesTMDBID ?? "")|\(selectedSeason)|\(fullSeries?.seasons.count ?? 0)") {
                 await loadSeasonInfoIfNeeded()
             }
         }
+    }
+
+    private func stripEntryID(_ episodes: [VODEpisode]) -> String? {
+        if !aboveStrip, let left = peopleEpisodeID, episodes.contains(where: { $0.id == left }) { return left }
+        return StripEntry.id(in: episodes.map(\.id), marks: progressByEpisodeID) ?? episodes.first?.id
     }
 
     /// Long press on an episode card. Watched writes a finished row (kept

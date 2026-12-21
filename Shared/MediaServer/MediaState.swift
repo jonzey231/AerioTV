@@ -431,3 +431,16 @@ enum ServerOnlyMarks {
         return (shared, device)
     }
 }
+
+/// The episode a show's strip is entered at.
+enum StripEntry {
+    /// The one after the last watched of `ids` (in episode order), or that one while it is
+    /// unfinished, whatever is unwatched before it. Episodes marked together share one time, and the
+    /// furthest of them counts. The last episode stands when nothing follows it.
+    static func id(in ids: [String], marks: [String: WatchMark]) -> String? {
+        let seen = ids.indices.filter { marks[ids[$0]] != nil }
+        let newest = seen.max { (marks[ids[$0]]!.updatedMs, $0) < (marks[ids[$1]]!.updatedMs, $1) }
+        guard let newest else { return nil }
+        return marks[ids[newest]]!.isFinished ? ids[min(newest + 1, ids.count - 1)] : ids[newest]
+    }
+}

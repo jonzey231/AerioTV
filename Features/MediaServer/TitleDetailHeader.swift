@@ -600,7 +600,11 @@ struct TVDetailButtons: View {
             }
         }
         .padding(.vertical, 8)
+        // The page's width, so Up from a season past the last button still finds the row.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .focusSection()
+        // Coming up from the rows below lands on Play or Resume, not the nearest button.
+        .defaultFocus(firstFocus, true, priority: .userInitiated)
         .confirmationDialog(menuTitle, isPresented: $moreOpen, titleVisibility: .visible) {
             ForEach(Array(split.more.enumerated()), id: \.offset) { _, a in
                 Button(a.label, role: a.danger ? .destructive : nil) {
