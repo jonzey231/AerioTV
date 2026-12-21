@@ -52,6 +52,9 @@ final class VODCatalogStore: @unchecked Sendable {
     private let dbLock = NSRecursiveLock()
     private var db: OpaquePointer?
     private var didOpen = false
+    /// Names this database file. tvOS may purge Caches, and a new file hands
+    /// out row ids from 1 again, so lists saved for the old one must miss.
+    private var fileID: Int32 = 0
 
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -98,7 +101,9 @@ final class VODCatalogStore: @unchecked Sendable {
         titleMatches[key] = ids
     }
 
-    /// The catalog's size and newest row for [kind]: any import changes it.
+    /// The catalog's size and newest row for [kind], which any import changes, and its database
+    /// file: one made anew can reach the same size and newest row with other titles.
+    /// Call after `ensureOpen`, which sets `fileID`.
     private func catalogStamp(playlistKey: String, kind: VODItemType) -> String {
         var count: Int64 = 0
         var newest: Int64 = 0
@@ -107,7 +112,7 @@ final class VODCatalogStore: @unchecked Sendable {
             count = sqlite3_column_int64(stmt, 0)
             newest = sqlite3_column_int64(stmt, 1)
         }
-        return CollectionCacheKey.stamp(playlistKey: playlistKey, kind: kindCode(kind), count: count, newest: newest)
+        return "\(fileID)|" + CollectionCacheKey.stamp(playlistKey: playlistKey, kind: kindCode(kind), count: count, newest: newest)
     }
 
     // MARK: - Open
@@ -137,6 +142,11 @@ final class VODCatalogStore: @unchecked Sendable {
         // database is not allowed to grow its own cache without limit.
         exec("PRAGMA cache_size=-4000;")
         createSchema()
+        query("PRAGMA user_version;") { fileID = sqlite3_column_int($0, 0) }
+        if fileID == 0 {
+            fileID = Int32.random(in: 1...Int32.max)
+            exec("PRAGMA user_version=\(fileID);")
+        }
         return db
     }
 
