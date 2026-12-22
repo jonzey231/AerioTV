@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Stands in for `xcrun swiftc` on Linux, so Scripts/*-tests/run.sh run there unchanged.
+
+See .github/workflows/logic-tests.yml. It compiles copies of the sources, with the few
+imports and C types that differ on Linux swapped, and leaves the checkout alone. Errors and
+#filePath still name the original files.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FOUNDATION = "import Foundation; import FoundationNetworking; import FoundationXML; import Combine"
+ROOT = os.environ["GITHUB_WORKSPACE"]
+SWAPS = [
+    (r"^import Foundation$", FOUNDATION),
+    (r"^import Darwin$", "import Glibc"),
+    (r"^import CoreGraphics$", "import Foundation"),
+    (r"\bSOCK_STREAM\b(?!\.)", "Int32(SOCK_STREAM.rawValue)"),
+    (r"^.*\b(sin_len|SO_NOSIGPIPE)\b.*$", ""),
+    # Apple's regular expressions take \u{2013} (a dash) in a pattern; elsewhere it is \x{2013}.
+    (r"\[-\\u\{2013\}\]", r"[-\\x{2013}]"),
+    # Linux's URLSession drops the body of a redirect that is not followed.
+    (r'^.*"transport: the redirect\'s own body"\)$', ""),
+]
+
+
+def main():
+    if sys.argv[1:2] and sys.argv[1].startswith("llvm-"):
+        real = os.path.dirname(os.path.realpath(shutil.which("swiftc")))
+        os.execv(os.path.join(real, sys.argv[1]), sys.argv[1:])
+    if sys.argv[1:2] != ["swiftc"]:
+        sys.exit(f"xcrun stand-in: only swiftc and llvm-* are supported, not {sys.argv[1:2]}")
+    with open(os.environ["LOGIC_LINUX_FLAGS"], encoding="utf-8") as f:
+        flags = f.read().split("\n")[:-1]
+    work = tempfile.mkdtemp(prefix="logic-linux-")
+    args = []
+    for i, arg in enumerate(sys.argv[2:]):
+        if arg.endswith(".swift") and os.path.isfile(arg):
+            with open(arg, encoding="utf-8") as f:
+                text = f.read()
+            for pattern, new in SWAPS:
+                text = re.sub(pattern, new, text, flags=re.M)
+            # Under the same path as in the checkout, which is how the coverage gate knows a file.
+            path = os.path.relpath(os.path.abspath(arg), ROOT)
+            copy = os.path.join(work, str(i) if path.startswith("..") else "", os.path.basename(arg)
+                                if path.startswith("..") else path)
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            with open(copy, "w", encoding="utf-8") as f:
+                f.write(f'#sourceLocation(file: "{os.path.abspath(arg)}", line: 1)\n{text}')
+            arg = copy
+        args.append(arg)
+    sys.exit(subprocess.call(["swiftc", *args, *flags]))
+
+
+main()

@@ -1,0 +1,38 @@
+# Every logic test (Scripts/*-tests) on GitHub's Linux machines, which need no Mac and start at once.
+# The test scripts and the app's code are used unchanged: .github/logic-linux stands in for xcrun and
+# for the Apple modules they import. If a suite stops compiling here because it now needs another
+# Apple module, add it to logic-linux/stubs, or to mac_only in run-all.sh if only a Mac can do it.
+# Needs no secrets, so it also runs in a fork that has Actions turned on.
+name: Logic tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: logic-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Logic tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/cache@v4
+        with:
+          path: .github/logic-linux/stubs/.build
+          key: logic-linux-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('.github/logic-linux/stubs/**/*.swift') }}
+      - name: Set up Linux stand-ins
+        run: bash .github/logic-linux/setup.sh
+      - name: Run Scripts/*-tests
+        run: bash .github/logic-linux/run-all.sh
