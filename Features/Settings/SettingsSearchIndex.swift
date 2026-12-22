@@ -107,8 +107,6 @@ enum SettingsSearchIndex {
         e("Show Channel Names", .liveTV),
         e("Show Program Subtitles", .liveTV, ["episode titles"]),
         e("Rounded Guide Logos", .liveTV, ["corners"]),
-        e("Guide Style", .liveTV, ["classic", "broadcast", "look"]),
-        e("Guide Colors", .liveTV, ["palette"]),
         e("Rounded Program Cells", .liveTV, ["corners"]),
         e("Program Info Button", .liveTV, ["details", "info"]),
         e("Rounded List Logos and Artwork", .liveTV, ["corners"]),
