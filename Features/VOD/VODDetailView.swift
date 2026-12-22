@@ -282,8 +282,8 @@ struct VODDetailView: View {
     /// The episode the primary button plays: the newest unfinished
     /// progress row of this series; if the newest row is finished, the
     /// episode after it; else the first episode. `resuming` says whether a
-    /// saved position applies.
-    private var tvSeriesTarget: (episode: VODEpisode, resuming: Bool, label: String)? {
+    /// saved position applies; `seenMs` when an episode was last watched, 0 for never.
+    private var tvSeriesTarget: (episode: VODEpisode, resuming: Bool, label: String, seenMs: Int64)? {
         guard let series = fullSeries else { return nil }
         let ordered = series.seasons
             .sorted { $0.seasonNumber < $1.seasonNumber }
@@ -293,20 +293,21 @@ struct VODDetailView: View {
         // resumes where Plex left off.
         let marks = progressByEpisodeID
         let newest = ordered.indices.compactMap { i in marks[ordered[i].id].map { (i, $0) } }
-            .max { $0.1.updatedMs < $1.1.updatedMs }
+            .max { ($0.1.updatedMs, $0.0) < ($1.1.updatedMs, $1.0) }
+        let seenMs = newest?.1.updatedMs ?? 0
         if let newest {
             let (idx, mark) = newest
             if !mark.isFinished {
                 let ep = ordered[idx]
-                return (ep, true, "Resume S\(ep.seasonNumber) E\(ep.episodeNumber)")
+                return (ep, true, "Resume S\(ep.seasonNumber) E\(ep.episodeNumber)", seenMs)
             }
             if idx + 1 < ordered.count {
                 let ep = ordered[idx + 1]
-                return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)")
+                return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)", seenMs)
             }
         }
         let ep = ordered[0]
-        return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)")
+        return (ep, false, "Play S\(ep.seasonNumber) E\(ep.episodeNumber)", seenMs)
     }
 
     /// Starts this page's title when "Play from Playlist" was pressed on another page.
@@ -408,13 +409,19 @@ struct VODDetailView: View {
                 ) { plexPlaying = PlexPlayTarget(item: copy, startMs: copy.viewOffsetMs) })
             }
         } else {
-            if let target = tvSeriesTarget {
+            let target = tvSeriesTarget
+            if let target {
                 plays.append(DetailPlay(label: playLabel(target.label)) { playEpisode(target.episode) })
             } else if usesTVMovieLayout {
                 // TV keeps a button to stand on while the episodes load.
                 plays.append(DetailPlay(label: isLoadingDetail ? "Loading…" : playLabel("Play")) {})
             }
-            for next in titleSources.serverNext {
+            // Every button names one episode, whichever copy was watched last.
+            let playlistNext = target.map {
+                PlexNextEpisode.PlaylistNext(season: $0.episode.seasonNumber, episode: $0.episode.episodeNumber,
+                                             resuming: $0.resuming, seenMs: $0.seenMs)
+            }
+            for next in titleSources.serverNext(playlist: playlistNext) {
                 let ep = next.item
                 plays.append(DetailPlay(
                     label: "\(next.resuming ? "Resume" : "Play") S\(ep.season ?? 0) E\(ep.episode ?? 0) from \(ServerRef.label(of: ep.ratingKey))"
@@ -2416,9 +2423,10 @@ struct VODDetailView: View {
         case .series:
             guard let series = fullSeries ?? item.series else { return }
             let refs = series.seasons.flatMap { $0.episodes }.map {
-                MediaPlaylistWatch.EpisodeRef(videoId: $0.id, season: $0.seasonNumber, episode: $0.episodeNumber)
+                PlaylistEpisode(id: $0.id, title: episodeLaunchTitle($0), posterURL: $0.posterURL?.absoluteString,
+                                streamURL: $0.streamURL?.absoluteString, season: $0.seasonNumber, episode: $0.episodeNumber)
             }
-            MediaPlaylistWatch.shared.noteSeries(seriesID: item.id, title: item.name, releaseYear: item.releaseYear,
+            MediaPlaylistWatch.shared.noteSeries(seriesID: item.id, serverID: item.serverID.uuidString, title: item.name, releaseYear: item.releaseYear,
                                                  tmdbId: series.tmdbID, refs: refs)
         case .episode:
             break

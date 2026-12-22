@@ -316,15 +316,82 @@ enum WatchProgressManager {
                      seasonNumber: Int? = nil, episodeNumber: Int? = nil,
                      upNextQueue: String? = nil) {
         guard let context = modelContext else { return }
-        write(in: context, vodID: vodID, title: title, positionMs: positionMs, durationMs: durationMs,
-              posterURL: posterURL, vodType: vodType, isFinished: isFinished, streamURL: streamURL,
-              serverID: serverID, seriesID: seriesID, seasonNumber: seasonNumber, episodeNumber: episodeNumber,
-              upNextQueue: upNextQueue)
+        let row = write(in: context, vodID: vodID, title: title, positionMs: positionMs, durationMs: durationMs,
+                        posterURL: posterURL, vodType: vodType, isFinished: isFinished, streamURL: streamURL,
+                        serverID: serverID, seriesID: seriesID, seasonNumber: seasonNumber, episodeNumber: episodeNumber,
+                        upNextQueue: upNextQueue)
         try? context.save()
         NotificationCenter.default.post(name: .watchProgressDidChange, object: nil)
-        // A playlist title the Plex server also has is reported there as well.
-        MediaPlaylistWatch.shared.saved(vodID: vodID, title: title, vodType: vodType,
-                                        positionMs: Int64(positionMs), durationMs: Int64(durationMs), isFinished: isFinished)
+        // A playlist title the Plex server also has is reported there as well. The row names an
+        // episode's show and number, which the player does not know from Continue Watching.
+        MediaPlaylistWatch.shared.saved(MediaPlaylistWatch.Played(
+            vodID: vodID, title: title, vodType: vodType,
+            positionMs: Int64(positionMs), durationMs: Int64(durationMs), isFinished: isFinished,
+            serverID: row.serverID, seriesID: row.seriesID, season: row.seasonNumber, episode: row.episodeNumber))
+    }
+
+    // MARK: The playlist's copy of a media server title
+
+    /// Where the playlist's copy of a server title was left, and when.
+    static func place(of copy: MediaPlaylistWatch.PlaylistCopy) -> (place: PlaylistCopyRules.Place, updatedMs: Int64)? {
+        guard let context = modelContext,
+              let row = pickMatch(matchingProgress(context: context, vodID: copy.title.id), serverID: copy.serverID, claimLegacy: true)
+        else { return nil }
+        return (PlaylistCopyRules.Place(positionMs: Int64(row.positionMs), durationMs: Int64(row.durationMs), isFinished: row.isFinished),
+                Int64(row.updatedAt.timeIntervalSince1970 * 1000))
+    }
+
+    /// The server's copy is at `positionMs` of `durationMs`: the playlist copy's row moves along.
+    /// The servers are told by the player itself, so nothing is reported from here.
+    static func moveAlong(_ copy: MediaPlaylistWatch.PlaylistCopy, positionMs: Int64, durationMs: Int64) {
+        guard let context = modelContext, positionMs > 0, durationMs > 0 else { return }
+        let finished = WatchRules.isWatched(positionMs: positionMs, durationMs: durationMs)
+        let place = PlaylistCopyRules.moved(self.place(of: copy)?.place, positionMs: positionMs, durationMs: durationMs, finished: finished)
+        let title = copy.title
+        let existing = pickMatch(matchingProgress(context: context, vodID: title.id), serverID: copy.serverID, claimLegacy: true)
+        let wasFinished = existing?.isFinished ?? false
+        let row = existing ?? WatchProgress(
+            vodID: title.id, title: title.title, posterURL: title.posterURL,
+            vodType: copy.seriesID == nil ? "movie" : "episode", streamURL: title.streamURL)
+        if existing == nil { context.insert(row) }
+        row.positionMs = Int32(clamping: place.positionMs)
+        row.durationMs = Int32(clamping: place.durationMs)
+        row.isFinished = place.isFinished
+        row.updatedAt = Date()
+        row.serverID = copy.serverID
+        if row.streamURL == nil { row.streamURL = title.streamURL }
+        if let seriesID = copy.seriesID {
+            row.seriesID = seriesID
+            row.seasonNumber = title.season
+            row.episodeNumber = title.episode
+            let later = (copy.later ?? []).prefix(50).map {
+                UpNextEntry(vodID: $0.id, title: $0.title, posterURL: $0.posterURL, streamURL: $0.streamURL,
+                            seasonNumber: $0.season, episodeNumber: $0.episode)
+            }
+            if let queue = encodeQueue(later) { row.upNextQueue = queue }
+            if finished, !wasFinished { advanceUpNext(from: row, context: context) }
+        }
+        try? context.save()
+        NotificationCenter.default.post(name: .watchProgressDidChange, object: nil)
+    }
+
+    /// The episodes of a playlist show this device has saved, newest first, with what is queued after each.
+    static func savedEpisodes(seriesID: String, serverID: String) -> [PlaylistCopyRules.Listed] {
+        guard let context = modelContext else { return [] }
+        let wanted: String? = seriesID
+        let descriptor = FetchDescriptor<WatchProgress>(predicate: #Predicate { $0.seriesID == wanted },
+                                                        sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        let rows = (try? context.fetch(descriptor)) ?? []
+        return rows.filter { $0.serverID == serverID || $0.serverID == nil }.map { row in
+            let queue = row.upNextQueue?.data(using: .utf8).flatMap { try? JSONDecoder().decode([UpNextEntry].self, from: $0) }
+            return PlaylistCopyRules.Listed(
+                episode: PlaylistEpisode(id: row.vodID, title: row.title, posterURL: row.posterURL, streamURL: row.streamURL,
+                                         season: row.seasonNumber, episode: row.episodeNumber),
+                later: queue?.map {
+                    PlaylistEpisode(id: $0.vodID, title: $0.title, posterURL: $0.posterURL, streamURL: $0.streamURL,
+                                    season: $0.seasonNumber, episode: $0.episodeNumber)
+                })
+        }
     }
 
     /// One episode of a season marked as a whole.
@@ -361,10 +428,11 @@ enum WatchProgressManager {
         MediaPlaylistWatch.shared.seasonMarked(vodIDs: episodes.map(\.vodID), watched: watched)
     }
 
-    /// `save` without saving the context or telling anyone.
+    /// `save` without saving the context or telling anyone. Returns the row.
+    @discardableResult
     private static func write(in context: ModelContext, vodID: String, title: String, positionMs: Int32, durationMs: Int32,
                               posterURL: String?, vodType: String, isFinished: Bool, streamURL: String?, serverID: String?,
-                              seriesID: String?, seasonNumber: Int?, episodeNumber: Int?, upNextQueue: String?) {
+                              seriesID: String?, seasonNumber: Int?, episodeNumber: Int?, upNextQueue: String?) -> WatchProgress {
         // The title is playing: a launch annotation held for it is written
         // first, in the order an ordinary launch writes them.
         if let held = deferredAnnotation, held.key == "\(serverID ?? "")|\(vodID)" {
@@ -400,6 +468,7 @@ enum WatchProgressManager {
             if !wasFinished, isFinished, existing.vodType == "episode" {
                 advanceUpNext(from: existing, context: context)
             }
+            return existing
         } else {
             let progress = WatchProgress(vodID: vodID, title: title, positionMs: positionMs,
                                          durationMs: durationMs, posterURL: posterURL,
@@ -413,6 +482,7 @@ enum WatchProgressManager {
             if isFinished, vodType == "episode" {
                 advanceUpNext(from: progress, context: context)
             }
+            return progress
         }
     }
 

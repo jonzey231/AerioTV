@@ -232,7 +232,7 @@ struct MediaForYouRows: View {
                     }
                     if entry.item.viewOffsetMs > 0 {
                         Button(ContinueLabels.fromBeginning(server: entry.serverName, named: true)) {
-                            playing = PlexPlayTarget(item: entry.item, startMs: 0)
+                            playing = PlexPlayTarget(item: entry.item, startMs: 0, fromStart: true)
                         }
                     }
                     Button("Remove from Continue Watching", role: .destructive) { m.hideFromContinue(entry) }

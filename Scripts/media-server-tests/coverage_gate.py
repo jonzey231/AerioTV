@@ -18,7 +18,7 @@ NOT_BUILT = {
     "Shared/MediaServer/MediaServerManager.swift":
         "the app's observable state: SwiftUI, UIKit, Keychain and app lifecycle",
     "Shared/MediaServer/MediaPlaylistWatch.swift":
-        "@MainActor glue over MediaServerManager; its matching is PlaylistServerLink (TitleNames.swift)",
+        "@MainActor glue over MediaServerManager; its rules are PlaylistServerLink (TitleNames.swift) and PlaylistCopyRules (PlexPlaybackRules.swift)",
     "Shared/MediaServer/MediaRequestBackground.swift":
         "BackgroundTasks and UserNotifications scheduling",
     "Shared/MediaServer/MediaServerGates.swift":

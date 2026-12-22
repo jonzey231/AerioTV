@@ -1443,7 +1443,7 @@ struct MoviesView: View {
 
     private var heroPagesKey: String {
         let progress = movieProgress.prefix(12).map { "\($0.vodID)|\($0.positionMs)" }.joined(separator: ",")
-        let plex = plexContinue.map { "\($0.id)|\($0.item.viewOffsetMs)" }.joined(separator: ",")
+        let plex = plexContinue.map { "\($0.item.ratingKey)|\($0.item.viewOffsetMs)|\($0.item.lastViewedAt)" }.joined(separator: ",")
         return "\(progress)#\(plex)#\(libraryCount)#\(recentlyAdded.first?.id ?? "")#\(effectiveHiddenGroups.count)#\(hiddenKeys.count)#\(showingHiddenOnly)#\(isLoadingLibrary)"
     }
 
@@ -1520,24 +1520,44 @@ struct MoviesView: View {
             return MoviesHeroPage(item: item, progress: p)
         }
         // Plex's partly watched titles join (Android ServerContinue.choose): a title this app
-        // already lists keeps this app's progress, one also in the playlist shows as the
-        // playlist's title, and one only Plex has is a stand-in that plays through Plex. A show
-        // is one page, its newest episode.
-        var listed = Set(local.map(\.item.id))
-        var fromPlex: [MoviesHeroPage] = []
+        // already lists keeps this app's progress unless it was watched elsewhere since, one also
+        // in the playlist shows as the playlist's title, and one only Plex has is a stand-in that
+        // plays through Plex. A show is one page, its newest episode.
+        var pages = local
+        var watchedAt = local.map { Int64(($0.progress?.updatedAt.timeIntervalSince1970 ?? 0) * 1000) }
+        var listed = Dictionary(local.enumerated().map { ($1.item.id, $0) }) { first, _ in first }
+        let inStep = MediaPlaylistWatch.shared.enabled
         for (entry, copy) in plex {
+            // The next episode may never have been played itself; its show was.
+            let seenSec = max(entry.item.lastViewedAt, entry.isShow ? plexTitle(of: entry).lastViewedAt : 0)
+            let page: MoviesHeroPage
             if let copy {
-                guard !listed.contains(copy.id), !hiddenTitles.isHidden(copy) else { continue }
-                listed.insert(copy.id)
-                fromPlex.append(MoviesHeroPage(item: copy, progress: nil, plex: entry))
+                guard !hiddenTitles.isHidden(copy) else { continue }
+                if let at = listed[copy.id] {
+                    guard let p = pages[at].progress else { continue }
+                    let here = ServerContinue.Here(watchedAtMs: watchedAt[at], season: p.seasonNumber, episode: p.episodeNumber)
+                    if inStep, ServerContinue.replaces(entry, lastViewedSec: seenSec, here: here) {
+                        pages[at] = MoviesHeroPage(item: copy, progress: nil, plex: entry, olderHere: p)
+                        watchedAt[at] = seenSec * 1000
+                    } else {
+                        pages[at].onServer = entry
+                    }
+                    continue
+                }
+                page = MoviesHeroPage(item: copy, progress: nil, plex: entry)
             } else {
                 let item = plexStandIn(entry)
-                guard listed.insert(item.id).inserted else { continue }
-                fromPlex.append(MoviesHeroPage(item: item, progress: nil, plex: entry,
-                                               artHeaders: MediaServerManager.shared.serverImageHeaders(item.posterURL)))
+                guard listed[item.id] == nil else { continue }
+                page = MoviesHeroPage(item: item, progress: nil, plex: entry,
+                                      artHeaders: MediaServerManager.shared.serverImageHeaders(item.posterURL))
             }
+            listed[page.item.id] = pages.count
+            pages.append(page)
+            watchedAt.append(seenSec * 1000)
         }
-        let resumes = Array((local + fromPlex).prefix(12))
+        // Whatever was watched last comes first, here or on a server.
+        let newestFirst = pages.indices.sorted { (watchedAt[$0], $1) > (watchedAt[$1], $0) }
+        let resumes = newestFirst.prefix(12).map { pages[$0] }
         if !resumes.isEmpty {
             heroPages = resumes.map { applyBackdrop($0) }
             fetchHeroBackdrops(for: resumes)
@@ -2306,23 +2326,36 @@ struct MoviesView: View {
                 plexPlaying = PlexPlayTarget(item: entry.item, startMs: entry.item.viewOffsetMs)
             } else {
                 // The playlist's copy, from wherever was watched last.
+                MediaPlaylistWatch.shared.noteMovie(vodID: item.id, on: entry.item.ratingKey)
                 let here = WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString)
                 playMovie(item, resumePositionMs: here ?? Int32(clamping: entry.item.viewOffsetMs))
             }
             return
         }
         if let p = page.progress {
-            resumeFromContinueWatching(p)
+            resumeFromContinueWatching(p, startAt: serverPlace(page))
         } else {
             playMovie(item, resumePositionMs: WatchProgressManager.getResumePosition(
                 vodID: item.id, serverID: item.serverID.uuidString) ?? 0)
         }
     }
 
+    /// Where a server left the same movie or episode, when that was later than this app did.
+    private func serverPlace(_ page: MoviesHeroPage) -> Int32? {
+        guard MediaPlaylistWatch.shared.enabled, let p = page.progress, let there = page.onServer?.item,
+              there.type == .movie || (there.season == p.seasonNumber && there.episode == p.episodeNumber),
+              p.durationMs == 0 || WatchRules.sameLength(playingMs: Int64(p.durationMs), serverMs: there.durationMs),
+              let at = WatchRules.serverResume(
+                serverOffsetMs: there.viewOffsetMs, serverSeenSec: there.lastViewedAt,
+                localUpdatedMs: Int64(p.updatedAt.timeIntervalSince1970 * 1000) + ServerContinue.newerByMs)
+        else { return nil }
+        return Int32(clamping: at)
+    }
+
     /// "Play from Beginning" on a Continue Watching page: starts at 0 and keeps the row.
     private func heroFromStart(_ page: MoviesHeroPage) {
         if page.progress == nil, let entry = page.plex, page.playsOnPlex {
-            plexPlaying = PlexPlayTarget(item: entry.item, startMs: 0)
+            plexPlaying = PlexPlayTarget(item: entry.item, startMs: 0, fromStart: true)
         } else if kind == .series, let p = page.progress {
             resumeFromContinueWatching(p, startAt: 0)
         } else {
@@ -2341,10 +2374,11 @@ struct MoviesView: View {
 
     /// "Remove from Continue Watching": this app's row, and Plex's entry on this device.
     private func heroRemove(_ page: MoviesHeroPage) {
-        if let p = page.progress {
+        // Both sides hold a title that is on both; either one left would bring it back.
+        if let p = page.progress ?? page.olderHere {
             WatchProgressManager.delete(vodID: p.vodID, serverID: p.serverID)
         }
-        if let entry = page.plex {
+        if let entry = page.plex ?? page.onServer {
             MediaServerManager.shared.hideFromContinue(entry)
         }
     }
@@ -4297,6 +4331,10 @@ struct MoviesHeroPage: Identifiable {
     var plex: PlexContinueEntry? = nil
     /// Image headers for a stand-in's server art; nil uses the playlist's.
     var artHeaders: [String: String]? = nil
+    /// This app's row for the title, when `plex` took its place because it was watched there since.
+    var olderHere: WatchProgress? = nil
+    /// The server's entry for a title listed with this app's progress.
+    var onServer: PlexContinueEntry? = nil
     var id: String { item.id }
     /// Whether the page is part way through, here or on the server.
     var hasProgress: Bool { progress != nil || plex != nil }

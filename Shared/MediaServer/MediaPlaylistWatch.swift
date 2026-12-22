@@ -2,8 +2,10 @@ import Foundation
 
 /// Keeps the media servers' watch state in step with what is played from the playlist. A playlist
 /// title the server also has keeps its local row and is reported to the server as well, and a
-/// newer position on the server is where it resumes. Only the default profile is reported: the
-/// server account is one person's. Nothing here runs unless a media server is connected.
+/// newer position on the server is where it resumes. It goes the other way too: `playlistCopy(of:)`
+/// names the playlist's copy of a server title being played, so its saved place moves along. Only
+/// the default profile is reported: the server account is one person's. Nothing here runs unless a
+/// media server is connected.
 @MainActor
 final class MediaPlaylistWatch: ObservableObject {
     static let shared = MediaPlaylistWatch()
@@ -30,11 +32,31 @@ final class MediaPlaylistWatch: ObservableObject {
         var episode: WatchedTitle.Episode? = nil
     }
 
-    struct EpisodeRef {
-        let videoId: String
+    /// The playlist's copy of a server title, as its progress row is kept.
+    struct PlaylistCopy {
+        let serverID: String
+        /// Nil for a movie.
+        let seriesID: String?
+        let title: PlaylistEpisode
+        /// The show's episodes after it; nil when nothing says what follows.
+        let later: [PlaylistEpisode]?
+    }
+
+    /// A position the player saved.
+    struct Played {
+        let vodID: String
+        let title: String
+        let vodType: String
+        let positionMs: Int64
+        let durationMs: Int64
+        let isFinished: Bool
+        let serverID: String?
+        let seriesID: String?
         let season: Int
         let episode: Int
     }
+
+    private enum Found { case yes, no, unanswered }
 
     private static let reportEvery: TimeInterval = 10
     /// A save is the only signal the player gives, so a quiet spell is taken as a stop.
@@ -47,9 +69,17 @@ final class MediaPlaylistWatch: ObservableObject {
     private var targets: [String: Target] = [:]
     private var stopTasks: [String: Task<Void, Never>] = [:]
 
-    private var enabled: Bool {
-        manager.serverConnected && manager.config.playlistWatch && manager.reportsForCurrentProfile
-    }
+    /// The newest save of each title still being looked for on the servers.
+    private var looking: [String: Played] = [:]
+    /// Titles played without their page opened that no server has.
+    private var notOnServers = Set<String>()
+    /// The episodes of each playlist show opened so far, in order.
+    private var listed: [String: [PlaylistEpisode]] = [:]
+
+    /// The playlist and the servers keep one place in a title they both have.
+    var shares: Bool { manager.serverConnected && manager.config.playlistWatch }
+
+    var enabled: Bool { shares && manager.reportsForCurrentProfile }
 
     // MARK: Linking a playlist title to the server's copy
 
@@ -74,8 +104,19 @@ final class MediaPlaylistWatch: ObservableObject {
         }
     }
 
+    /// Continue Watching paired this playlist movie with a server's.
+    func noteMovie(vodID: String, on ratingKey: String) {
+        guard enabled, movieLinks[vodID] == nil else { return }
+        movieLinks[vodID] = ratingKey
+    }
+
+    private static func showID(_ seriesID: String, _ serverID: String) -> String { "\(serverID)|\(seriesID)" }
+
     /// A playlist show's page opened: read where the server is in its episodes, before one is played.
-    func noteSeries(seriesID: String, title: String, releaseYear: String, tmdbId: String?, refs: [EpisodeRef]) {
+    func noteSeries(seriesID: String, serverID: String, title: String, releaseYear: String, tmdbId: String?, refs: [PlaylistEpisode]) {
+        if manager.serverConnected, !refs.isEmpty {
+            listed[Self.showID(seriesID, serverID)] = refs.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+        }
         guard enabled, manager.libraryLoaded, !refs.isEmpty else { return }
         let year = Int(releaseYear) ?? Self.year(in: title)
         guard let showKey = link(id: seriesID, title: title, year: year, tmdb: tmdbId, isMovie: false) else { return }
@@ -84,7 +125,7 @@ final class MediaPlaylistWatch: ObservableObject {
             let marks = EpisodeMarks.latest(await self.manager.episodeLists(show: showKey))
             for ref in refs {
                 guard let m = marks[EpisodeMarks.key(season: ref.season, episode: ref.episode)] else { continue }
-                self.episodes[ref.videoId] = Seen(ratingKey: m.ratingKey, positionMs: m.viewOffsetMs,
+                self.episodes[ref.id] = Seen(ratingKey: m.ratingKey, positionMs: m.viewOffsetMs,
                                                   durationMs: m.durationMs, atSec: m.lastViewedAt, watched: m.viewCount > 0,
                                                   episode: WatchedTitle(m).episode)
             }
@@ -99,6 +140,84 @@ final class MediaPlaylistWatch: ObservableObject {
         guard let seen = episodes[videoId] else { return nil }
         return ServerMarks.Server(positionMs: seen.positionMs, durationMs: seen.durationMs,
                                   viewCount: seen.watched ? 1 : 0, seenSec: seen.atSec)
+    }
+
+    // MARK: The playlist's copy of a server title
+
+    /// The playlist's copy of a movie or episode a server is about to play, or nil: there is none,
+    /// or the two are kept apart in settings.
+    func playlistCopy(of item: ServerItem) async -> PlaylistCopy? {
+        guard shares else { return nil }
+        let lookup = PlaylistLookup(store: VODStore.shared, open: { _ in })
+        if item.type == .movie {
+            guard let copy = await lookup.copy(of: manager.library.find(item.ratingKey, isMovie: true) ?? item) else { return nil }
+            return PlaylistCopy(serverID: copy.serverID.uuidString, seriesID: nil, title: PlaylistEpisode(
+                id: copy.id, title: VODDisplayItem.strippingTrailingYears(copy.name), posterURL: copy.posterURL?.absoluteString,
+                streamURL: copy.movie?.streamURL?.absoluteString, season: 0, episode: 0), later: nil)
+        }
+        guard item.type == .episode, let season = item.season, let number = item.episode,
+              let show = item.showKey.flatMap({ manager.library.find($0, isMovie: false) }),
+              let copy = await lookup.copy(of: show) else { return nil }
+        let serverID = copy.serverID.uuidString
+        // Its page names every episode; when it was not opened, what was saved of the show does.
+        let found = PlaylistCopyRules.find(in: listed[Self.showID(copy.id, serverID)] ?? [], season: season, episode: number)
+            ?? PlaylistCopyRules.find(saved: WatchProgressManager.savedEpisodes(seriesID: copy.id, serverID: serverID),
+                                      season: season, episode: number)
+        return found.map { PlaylistCopy(serverID: serverID, seriesID: copy.id, title: $0.episode, later: $0.later) }
+    }
+
+    /// Finds the servers' copy of a title played without its page opened, from Continue Watching,
+    /// then reports the newest place it was saved at meanwhile.
+    private func look(for played: Played) {
+        let id = played.vodID
+        guard manager.libraryLoaded, !unknown.contains(id), !notOnServers.contains(id) else { return }
+        let running = looking[id] != nil
+        looking[id] = played
+        guard !running else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let found = played.vodType == "movie" ? await self.findMovie(played) : await self.findEpisode(played)
+            guard let last = self.looking.removeValue(forKey: id) else { return }
+            switch found {
+            case .yes: self.saved(last)
+            case .no: self.notOnServers.insert(id)
+            case .unanswered: break
+            }
+        }
+    }
+
+    private func catalogItem(_ kind: VODItemType, _ id: String, serverID: String?) async -> VODDisplayItem? {
+        guard let item = await VODStore.shared.items(kind: kind, ids: [id])[id],
+              serverID == nil || item.serverID.uuidString == serverID else { return nil }
+        return item
+    }
+
+    private func findMovie(_ played: Played) async -> Found {
+        let item = await catalogItem(.movie, played.vodID, serverID: played.serverID)
+        if item == nil, VODStore.shared.catalogKey == nil { return .unanswered }
+        let title = item?.name ?? played.title
+        guard let key = link(id: played.vodID, title: title, year: item.flatMap { Int($0.releaseYear) } ?? Self.year(in: title),
+                             tmdb: item?.movie?.tmdbID, isMovie: true) else { return .no }
+        movieLinks[played.vodID] = key
+        return .yes
+    }
+
+    private func findEpisode(_ played: Played) async -> Found {
+        guard let seriesID = played.seriesID, played.season > 0 || played.episode > 0 else { return .no }
+        guard let show = await catalogItem(.series, seriesID, serverID: played.serverID) else {
+            return VODStore.shared.catalogKey == nil ? .unanswered : .no
+        }
+        guard let showKey = link(id: seriesID, title: show.name, year: Int(show.releaseYear) ?? Self.year(in: show.name),
+                                 tmdb: show.series?.tmdbID, isMovie: false) else { return .no }
+        let lists = await manager.episodeLists(show: showKey)
+        guard let m = EpisodeMarks.latest(lists)[EpisodeMarks.key(season: played.season, episode: played.episode)] else {
+            // A server that did not answer may be the one that has it.
+            return lists.count < manager.library.copies(of: showKey, isMovie: false).count ? .unanswered : .no
+        }
+        episodes[played.vodID] = Seen(ratingKey: m.ratingKey, positionMs: m.viewOffsetMs,
+                                      durationMs: m.durationMs, atSec: m.lastViewedAt, watched: m.viewCount > 0,
+                                      episode: WatchedTitle(m).episode)
+        return .yes
     }
 
     // MARK: Resume
@@ -118,15 +237,19 @@ final class MediaPlaylistWatch: ObservableObject {
     // MARK: Reporting
 
     /// A position from the player: the progress row was just saved.
-    func saved(vodID: String, title: String, vodType: String, positionMs: Int64, durationMs: Int64, isFinished: Bool) {
+    func saved(_ played: Played) {
+        let vodID = played.vodID, vodType = played.vodType
+        let positionMs = played.positionMs, durationMs = played.durationMs
         guard enabled, vodType == "movie" || vodType == "episode" else { return }
-        if isFinished && positionMs == 0 {
+        if played.isFinished && positionMs == 0 {
             marked(vodID: vodID, watched: true)
             return
         }
         guard positionMs > 0, durationMs > 0 else { return }
-        if vodType == "movie" { noteMovie(vodID: vodID, title: title, releaseYear: "", tmdbId: nil) }
-        guard var target = target(for: vodID, vodType: vodType) else { return }
+        guard var target = target(for: vodID, vodType: vodType) else {
+            look(for: played)
+            return
+        }
         let title = target.title
         let watched = WatchRules.isWatched(positionMs: positionMs, durationMs: durationMs)
         if watched && !target.marked {

@@ -261,6 +261,23 @@ struct PlexContinueEntry: Identifiable, Equatable, Sendable {
 
 /// Continue Watching from every server, most recently watched first.
 enum ServerContinue {
+    /// An entry Continue Watching holds from this app: when it was watched, and the episode for a show.
+    struct Here: Sendable, Equatable {
+        let watchedAtMs: Int64
+        var season = 0
+        var episode = 0
+    }
+
+    /// A play here reaches the server moments later, and clocks differ: only this much newer is another play.
+    static let newerByMs: Int64 = 120_000
+
+    /// Whether a server's entry takes the place of this app's for the same title: watched elsewhere
+    /// since and, for a show, another episode. `lastViewedSec` is when the server last saw the title.
+    static func replaces(_ entry: PlexContinueEntry, lastViewedSec: Int64, here: Here) -> Bool {
+        guard lastViewedSec * 1000 > here.watchedAtMs + newerByMs else { return false }
+        return !entry.isShow || entry.item.season != here.season || entry.item.episode != here.episode
+    }
+
     static func entries(_ library: MultiServerLibrary, onDeck: [String: [ServerItem]],
                         isVisible: (PlexContinueEntry) -> Bool) -> [PlexContinueEntry] {
         var entries: [String: PlexContinueEntry] = [:]

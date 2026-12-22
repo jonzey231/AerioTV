@@ -6,11 +6,22 @@ import SwiftUI
 @MainActor
 final class PlaylistTitleSources: ObservableObject {
     /// The episode each server that has the show would play next, and whether it continues part
-    /// way, in the order servers are offered.
-    var serverNext: [(item: ServerItem, resuming: Bool)] { shows.compactMap { nextOf[$0] } }
-    @Published private var nextOf: [String: (item: ServerItem, resuming: Bool)] = [:]
+    /// way, in the order servers are offered. `playlist` is what the playlist's copy plays next,
+    /// used while the two are kept in step.
+    func serverNext(playlist: PlexNextEpisode.PlaylistNext?) -> [(item: ServerItem, resuming: Bool)] {
+        let playlist = MediaPlaylistWatch.shared.shares ? playlist : nil
+        if let picked, picked.playlist == playlist { return picked.next }
+        let next = shows.compactMap { key in
+            episodesOf[key].flatMap { PlexNextEpisode.pick($0, playlist: playlist) }
+        }
+        picked = (playlist: playlist, next: next)
+        return next
+    }
+    /// The last answer: the page asks on every redraw.
+    private var picked: (playlist: PlexNextEpisode.PlaylistNext?, next: [(item: ServerItem, resuming: Bool)])?
+    @Published private var episodesOf: [String: [ServerItem]] = [:] { didSet { picked = nil } }
     /// The show's key on each server that has it.
-    private var shows: [String] = []
+    private var shows: [String] = [] { didSet { picked = nil } }
     /// A request's state for a title Plex lacks: Request, Requested or Downloading. Nil when there is
     /// nothing to offer or say.
     @Published private(set) var requestAction: TitleAction?
@@ -27,11 +38,11 @@ final class PlaylistTitleSources: ObservableObject {
         let copy = m.plexCopy(isMovie: isMovie, title: title, year: year, tmdbId: tmdbId)
         let copies = isMovie ? [] : copy.map { m.copies(of: $0) } ?? []
         shows = copies.map(\.ratingKey)
-        if copies.isEmpty { nextOf = [:] }
+        if copies.isEmpty { episodesOf = [:] }
         let manager = m
         await withTaskGroup(of: (String, [ServerItem]).self) { group in
             for show in copies { group.addTask { (show.ratingKey, await manager.episodes(of: show) ?? []) } }
-            for await (key, episodes) in group { nextOf[key] = PlexNextEpisode.pick(episodes) }
+            for await (key, episodes) in group { episodesOf[key] = episodes }
         }
         guard m.seerrConnected else {
             requestAction = nil

@@ -101,7 +101,7 @@ struct PlexBrowseView: View {
                     }
                     if entry.item.viewOffsetMs > 0 {
                         Button(ContinueLabels.fromBeginning(server: entry.serverName, named: true)) {
-                            playing = PlexPlayTarget(item: entry.item, startMs: 0)
+                            playing = PlexPlayTarget(item: entry.item, startMs: 0, fromStart: true)
                         }
                     }
                     Button("Details") { detail = entry.isShow ? showItem(for: entry) : entry.item }
@@ -230,9 +230,9 @@ struct PlexDetailView: View {
         if resuming {
             list.append(DetailAction(label: "Start Over", icon: .startOver) {
                 if isShow {
-                    if let n = next { playing = PlexPlayTarget(item: n.item, startMs: 0) }
+                    if let n = next { playing = PlexPlayTarget(item: n.item, startMs: 0, fromStart: true) }
                 } else {
-                    playing = PlexPlayTarget(item: item, startMs: 0)
+                    playing = PlexPlayTarget(item: item, startMs: 0, fromStart: true)
                 }
             })
         }

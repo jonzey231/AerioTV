@@ -795,6 +795,7 @@ print("Jellyfin and server mixes done, \(checks) checks")
 syncTests()
 logicTests()
 await reviewFixTests()
+watchEverywhereTests()
 print("\(ported) checks ported from Android, \(checks - ported) in the wider suite")
 
 print("\(checks) checks, \(failures) failures")

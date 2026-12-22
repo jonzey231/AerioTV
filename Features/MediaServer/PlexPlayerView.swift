@@ -5,12 +5,15 @@ import SwiftUI
 struct PlexPlayTarget: Identifiable, Equatable {
     let item: ServerItem
     let startMs: Int64
+    /// Start Over: at the beginning, wherever the title was left.
+    var fromStart = false
     var id: String { "\(item.ratingKey)@\(startMs)" }
 }
 
 /// Plays one Plex title with the system player and keeps Plex told where this account is: every
 /// 10 seconds, on pause and on stop. If the file cannot play here it asks Plex to convert it once;
-/// if Plex refuses, it says why in plain words.
+/// if Plex refuses, it says why in plain words. The playlist's copy of the title, when there is one,
+/// moves along, so the title is at one place wherever it is played.
 @MainActor
 final class PlexPlaybackController: ObservableObject {
     /// True while a Plex title is open in the player. The app's own player state does not see it,
@@ -33,6 +36,12 @@ final class PlexPlaybackController: ObservableObject {
 
     private var item: ServerItem
     private let startMs: Int64
+    private let fromStart: Bool
+    /// The playlist's copy of what is playing.
+    private var playlistCopy: MediaPlaylistWatch.PlaylistCopy?
+    private var copyMovedAt = Date.distantPast
+    /// As seldom as the app's own player saves: every save redraws whatever lists progress.
+    private static let moveCopyEvery: TimeInterval = 30
     private let sessionId = UUID().uuidString
     private var transcoding = false
     private var timeObserver: Any?
@@ -41,9 +50,10 @@ final class PlexPlaybackController: ObservableObject {
     private var stopped = false
     private var seeked = false
 
-    init(item: ServerItem, startMs: Int64) {
+    init(item: ServerItem, startMs: Int64, fromStart: Bool = false) {
         self.item = item
         self.startMs = startMs
+        self.fromStart = fromStart
     }
 
     func start() async {
@@ -52,6 +62,14 @@ final class PlexPlaybackController: ObservableObject {
         // The list may not carry the file; the title's own record does.
         if item.partKey == nil, let full = await MediaServerManager.shared.fullItem(item.ratingKey) { item = full }
         resumeMs = startMs
+        playlistCopy = await MediaPlaylistWatch.shared.playlistCopy(of: item)
+        // The playlist's copy was watched since the server last saw this one: go on from there.
+        if !fromStart, let left = playlistCopy.flatMap({ WatchProgressManager.place(of: $0) }),
+           let later = PlaylistCopyRules.resume(left.place, updatedMs: left.updatedMs, serverDurationMs: item.durationMs,
+                                                serverSeenSec: item.lastViewedAt) {
+            resumeMs = later
+        }
+        guard !stopped else { return }
         await load(transcode: false)
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -183,6 +201,15 @@ final class PlexPlaybackController: ObservableObject {
     private func report(state: String) {
         guard !starting, !stopped, positionMs > 0 else { return }
         MediaServerManager.shared.report(WatchedTitle(item), state: state, positionMs: positionMs, durationMs: durationMs)
+        if state != "playing" || Date().timeIntervalSince(copyMovedAt) >= Self.moveCopyEvery {
+            movePlaylistCopy(positionMs: positionMs, durationMs: durationMs)
+        }
+    }
+
+    private func movePlaylistCopy(positionMs: Int64, durationMs: Int64) {
+        guard let playlistCopy else { return }
+        copyMovedAt = Date()
+        WatchProgressManager.moveAlong(playlistCopy, positionMs: positionMs, durationMs: durationMs)
     }
 
     /// Leaving the player: tell Plex where it stopped.
@@ -201,6 +228,7 @@ final class PlexPlaybackController: ObservableObject {
         player.replaceCurrentItem(with: nil)
         if wasPlaying && pos > 0 {
             MediaServerManager.shared.report(WatchedTitle(item), state: "stopped", positionMs: pos, durationMs: dur)
+            movePlaylistCopy(positionMs: pos, durationMs: dur)
         }
     }
 }
@@ -210,7 +238,7 @@ struct PlexPlayerView: View {
     @Environment(\.dismiss) private var dismiss
 
     init(target: PlexPlayTarget) {
-        _controller = StateObject(wrappedValue: PlexPlaybackController(item: target.item, startMs: target.startMs))
+        _controller = StateObject(wrappedValue: PlexPlaybackController(item: target.item, startMs: target.startMs, fromStart: target.fromStart))
     }
 
     var body: some View {
