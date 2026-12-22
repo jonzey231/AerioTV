@@ -1877,6 +1877,22 @@ final class GuideStore: ObservableObject {
         debugLog("📺 GuideStore.trimExpiredPrograms: trimmed resident EPG to live window, \(total) programs across \(trimmed.count) channels")
     }
 
+    /// Set when the last `fetchDispatcharr` got the grid itself, not its fallback.
+    private var lastGridFetchWasWhole = false
+
+    /// Reminders follow programs a finished load moved (MovedReminders). Call
+    /// it after the load is committed, never in the middle of one.
+    private func followMovedReminders(channels: [ChannelDisplayItem], serverID: String, loadedUntil: Date) {
+        guard displayedServerID == serverID else { return }
+        ReminderManager.shared.followMovedPrograms(loadedUntil: loadedUntil) { name in
+            channels.filter { $0.name == name }.map { channel in
+                (programs[channel.id] ?? []).map {
+                    MovedReminders.Showing(title: $0.title, start: $0.start, end: $0.end)
+                }
+            }
+        }
+    }
+
     /// Phase 2, async: fetch upcoming programs to fill in the timeline beyond "now playing."
     /// Loads an initial batch quickly, then backfills remaining channels at lower priority.
     @discardableResult
@@ -1940,6 +1956,8 @@ final class GuideStore: ObservableObject {
         }
 
         let didRefresh: Bool
+        /// How far this load is known to be whole; nil when it may have holes.
+        var wholeUntil: Date?
         switch server.type {
         case .dispatcharrAPI:
             // Dispatcharr: bulk fetch ALL programs at once (no batching needed).
@@ -1951,6 +1969,8 @@ final class GuideStore: ObservableObject {
                 windowEnd: windowEnd,
                 replaceExisting: replaceExisting
             )
+            // The grid answers -1h to +24h; its fallback may have holes.
+            if lastGridFetchWasWhole { wholeUntil = now.addingTimeInterval(24 * 3600) }
             // Catch-up depth: after the grid lands, layer the server's
             // own upstream XMLTV sources for deep history. Runs OUTSIDE
             // fetchDispatcharr because its beginBatch/endBatch must
@@ -2017,7 +2037,9 @@ final class GuideStore: ObservableObject {
             // the full list means the walk's own 300-channel cap decides the
             // coverage instead of an arbitrary first-40, which is strictly more
             // EPG for the same request budget.
-            if !didReceiveAnyResponse {
+            if didReceiveAnyResponse {
+                wholeUntil = windowEnd
+            } else {
                 didReceiveAnyResponse = await fetchXtream(
                     server: server,
                     channels: channels,
@@ -2035,6 +2057,11 @@ final class GuideStore: ObservableObject {
                 windowEnd: windowEnd,
                 replaceExisting: replaceExisting
             )
+            wholeUntil = windowEnd
+        }
+
+        if didRefresh, let wholeUntil {
+            followMovedReminders(channels: channels, serverID: fetchServerID, loadedUntil: wholeUntil)
         }
 
         // Log final state
@@ -2084,6 +2111,7 @@ final class GuideStore: ObservableObject {
         // lazily backfilled per visible cell via /api/epg/programs/<id>/
         // in a future pass if the visual loss matters.
 
+        lastGridFetchWasWhole = false
         let api = DispatcharrAPI(baseURL: server.effectiveBaseURL,
                                   auth: .apiKey(server.effectiveApiKey),
                                   userAgent: server.effectiveUserAgent,
@@ -2297,6 +2325,7 @@ final class GuideStore: ObservableObject {
                 return false
             }
             shouldCommitBatch = true
+            lastGridFetchWasWhole = true
             return true // Grid endpoint succeeded, no need for fallback
         } catch {
             #if DEBUG
@@ -3423,6 +3452,10 @@ final class GuideStore: ObservableObject {
             EPGSweepStore.clearProgress(serverID: serverID)
         }
         persistGridCoverage()
+        // Only a finished sweep: between two days a program can be missing from both.
+        if finished, let until = residentWindow?.end {
+            followMovedReminders(channels: ChannelStore.shared.channels, serverID: serverID, loadedUntil: until)
+        }
         // Catch-up reach prune at the end of every sweep (Logan 2026-09-12).
         // No whole-cache save afterwards: every applied day already wrote its
         // delta to the store.

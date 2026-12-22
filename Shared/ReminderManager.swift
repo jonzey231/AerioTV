@@ -107,6 +107,60 @@ final class ReminderManager: NSObject, ObservableObject, @unchecked Sendable {
         objectWillChange.send()
     }
 
+    // MARK: - Programs that moved
+
+    /// A guide load finished: each reminder whose program moved follows it,
+    /// with its notification (MovedReminders). `showings` gives the loaded
+    /// showings of each of the playlist's channels with that name. A reminder
+    /// does not know its playlist, so one whose channel is in several stays.
+    func followMovedPrograms(loadedUntil: Date, now: Date = Date(),
+                             showings: (String) -> [[MovedReminders.Showing]]) {
+        var late: [ReminderInfo] = []
+        var ahead: [ReminderInfo] = []
+        for (key, info) in activeReminders.sorted(by: { $0.key < $1.key })
+        where MovedReminders.waiting(start: info.startTime, now: now) && !isHidden(info) {
+            let owners = channelIndex.namesByPlaylist.values.filter { $0.contains(info.channelName) }.count
+            guard owners <= 1, let to = MovedReminders.target(
+                title: info.programTitle, start: info.startTime, channels: showings(info.channelName),
+                loadedUntil: loadedUntil, now: now,
+                taken: { activeReminders[Self.programKey(channelName: info.channelName, title: $0.title, start: $0.start)] != nil }
+            ) else { continue }
+            let next = ReminderInfo(notificationID: UUID().uuidString, programTitle: to.title,
+                                    channelName: info.channelName, startTime: to.start, updatedAt: now)
+            activeReminders[key] = nil
+            activeReminders[Self.programKey(channelName: next.channelName, title: next.programTitle, start: next.startTime)] = next
+            #if os(iOS)
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [info.notificationID])
+            #endif
+            if MovedReminders.waiting(start: to.start, now: now) { ahead.append(next) } else { late.append(next) }
+        }
+        guard !ahead.isEmpty || !late.isEmpty else { return }
+        debugLog("🔔 ReminderManager: \(ahead.count + late.count) reminder(s) followed their program to a new time")
+        persist()
+        notifySyncManager()
+        scheduleNotifications(ahead)
+        alertNow(late)
+    }
+
+    /// A program that moved to within five minutes: its alert is due already.
+    private func alertNow(_ infos: [ReminderInfo]) {
+        #if os(iOS)
+        guard !infos.isEmpty else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            for info in infos {
+                let content = UNMutableNotificationContent()
+                content.title = info.programTitle
+                content.body = "\(info.programTitle) is starting on \(info.channelName)"
+                content.sound = .default
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: info.notificationID, content: content, trigger: trigger))
+            }
+        }
+        #endif
+    }
+
     /// Future reminders' notifications, under their own ids (iOS).
     private func scheduleNotifications(_ infos: [ReminderInfo]) {
         #if os(iOS)
