@@ -6,7 +6,7 @@ description: How the media server tests work in this repo - the swiftc runner, t
 
 No test needs a real server, account or network. There is no Xcode test target:
 `Scripts/media-server-tests/run.sh` compiles the app's own files together with the tests and runs the result. It needs
-a Mac with Xcode; CI runs it. On another machine you can write tests but not run them. Say so.
+a Mac with Xcode, your own or a CI one. On another machine you can write tests but not run them. Say so.
 
 ## What is there
 

@@ -188,7 +188,7 @@ profile reports watching or resumes from the server (`reportsForCurrentProfile`)
 - One title's reports go out in order, and a late "playing" never follows a "stopped".
 - A stop or mark a server did not take is held (`PendingReports`: 500, 30 days) and sent later unless
   the server has seen the title since.
-- A whole season goes through `markSeason` and `ServerWatch.markAll`: each server's episodes are read
+- A whole season goes through `markSeason` in the manager, then `ServerWatch`: each server's episodes are read
   once and only those that differ are sent.
 
 **One episode.** `PlexNextEpisode.pick(_:playlist:)` decides which episode the play buttons of a show

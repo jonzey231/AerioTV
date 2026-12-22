@@ -66,15 +66,15 @@ zsh Scripts/dsync-tests/run.sh
 zsh Scripts/sync-tests/run.sh
 ```
 
-Run the last two when sync changed, and build the app for iOS and tvOS. CI runs every test folder's
-run.sh.
+Run the last two when sync changed, and build the app for iOS and tvOS. Where CI is
+set up it runs these too; `git ls-files .github/workflows` shows whether this checkout has any.
 
 **Without a Mac nothing has been compiled.** Read your Swift again with that in mind: every call site
 of a changed signature (`grep` for it), `switch` statements over an enum you extended, labels,
 imports, `#if os(tvOS)` branches, actor isolation and `Sendable`. A new Swift file
 must be listed in `Aerio.xcodeproj/project.pbxproj`: look at how a neighbor is, with one file
 reference, one group entry and a build entry for each of the two app targets. Then say "not compiled"
-and wait for CI before calling it done.
+and do not call it done until a Mac or CI has built it.
 
 ## 5. Review
 
