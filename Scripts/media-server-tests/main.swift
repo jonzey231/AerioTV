@@ -796,6 +796,7 @@ syncTests()
 logicTests()
 await reviewFixTests()
 watchEverywhereTests()
+serverShowSourceTests()
 print("\(ported) checks ported from Android, \(checks - ported) in the wider suite")
 
 print("\(checks) checks, \(failures) failures")

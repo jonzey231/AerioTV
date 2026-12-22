@@ -304,6 +304,12 @@ struct TVShowsView: View {
     /// deep links don't stack.
     private func tryHandleSeriesDeepLink(id: String) {
         Task { @MainActor in
+            // A show only the media server has opens the same page, once its library is read.
+            if ServerShowSource.key(id: id, serverID: ServerOnlyMarks.standInServerID) != nil {
+                guard let item = ServerTitleItems.item(pageID: id, isMovie: false) else { return }
+                finishSeriesDeepLink(item)
+                return
+            }
             guard let item = await vodStore.items(kind: .series, ids: [id])[id] else { return }
             finishSeriesDeepLink(item)
         }

@@ -157,7 +157,7 @@ struct SeerrTitleView: View {
             await m.refreshRequests()
             firstFocused = true
         }
-        .sheet(item: $episodes) { item in NavigationStack { PlexDetailView(item: item, playlist: playlist?.closing { episodes = nil; dismiss() }, autoPlay: startsEpisode) } }
+        .sheet(item: $episodes) { item in NavigationStack { ServerTitlePage(item: item, playlist: playlist?.closing { episodes = nil; dismiss() }, autoPlay: startsEpisode) } }
         .fullScreenCover(item: $playing) { PlexPlayerView(target: $0) }
     }
 

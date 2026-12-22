@@ -171,7 +171,7 @@ struct MediaForYouRows: View {
         }
         .task(id: loadKey) { await load() }
         .sheet(item: $selected) { title in NavigationStack { SeerrTitleView(title: title, playlist: playlist) } }
-        .sheet(item: $detail) { item in NavigationStack { PlexDetailView(item: item, playlist: playlist?.closing { detail = nil }) } }
+        .sheet(item: $detail) { item in NavigationStack { ServerTitlePage(item: item, playlist: playlist?.closing { detail = nil }) } }
         .fullScreenCover(item: $playing) { PlexPlayerView(target: $0) }
     }
 
@@ -365,7 +365,7 @@ struct BrandTitlesView: View {
         .sheet(item: $selected) { title in
             NavigationStack { SeerrTitleView(title: title, playlist: playlist?.closing { dismiss() }) }
         }
-        .sheet(item: $onServer) { item in NavigationStack { PlexDetailView(item: item, playlist: playlist?.closing { dismiss() }) } }
+        .sheet(item: $onServer) { item in NavigationStack { ServerTitlePage(item: item, playlist: playlist?.closing { dismiss() }) } }
     }
 }
 

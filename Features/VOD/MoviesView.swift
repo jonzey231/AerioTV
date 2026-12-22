@@ -432,7 +432,6 @@ struct MoviesView: View {
     @State private var collectionMerged: MediaGridList?
     /// A request card picked in the grid: its request page, or the media server's page.
     @State private var requestPage: SeerrTitle?
-    @State private var requestServerPage: ServerItem?
     /// The titles only Plex has (Android's server rows), as tiles for the library grid.
     @State private var plexCards: [VODDisplayItem] = []
     /// Bumps when Plex's library list changes.
@@ -975,9 +974,6 @@ struct MoviesView: View {
             .sheet(item: $requestPage) { title in
                 NavigationStack { SeerrTitleView(title: title, playlist: playlistLookup.closing { requestPage = nil }) }
             }
-            .sheet(item: $requestServerPage) { item in
-                NavigationStack { PlexDetailView(item: item, playlist: playlistLookup.closing { requestServerPage = nil }) }
-            }
             .onChange(of: navPath) { _, path in
                 isDetailPushed = !path.isEmpty
             }
@@ -1032,9 +1028,6 @@ struct MoviesView: View {
                 .onDisappear { isPlaying = false }
             }
             .fullScreenCover(item: $plexPlaying) { PlexPlayerView(target: $0) }
-            .sheet(item: $plexDetail) { item in
-                NavigationStack { PlexDetailView(item: item, playlist: playlistLookup.closing { plexDetail = nil }) }
-            }
             .onReceive(MediaServerManager.shared.$continueEntries) { entries in
                 guard entries != plexContinue else { return }
                 plexContinue = entries
@@ -1064,6 +1057,12 @@ struct MoviesView: View {
     /// on success so the cold-launch handler doesn't re-fire later.
     private func tryHandleMovieDeepLink(id: String) {
         Task { @MainActor in
+            // A title only the media server has opens the same page, once its library is read.
+            if ServerShowSource.key(id: id, serverID: ServerOnlyMarks.standInServerID) != nil {
+                guard let item = ServerTitleItems.item(pageID: id, isMovie: kind == .movie) else { return }
+                finishMovieDeepLink(item)
+                return
+            }
             guard let item = await vodStore.items(kind: kind, ids: [id])[id] else { return }
             finishMovieDeepLink(item)
         }
@@ -1453,8 +1452,6 @@ struct MoviesView: View {
     @State private var plexContinue: [PlexContinueEntry] = []
     /// A Plex title started from Continue Watching.
     @State private var plexPlaying: PlexPlayTarget?
-    /// A Plex title's page opened from Continue Watching.
-    @State private var plexDetail: ServerItem?
 
     private func refreshHeroPages() {
         heroPagesTask?.cancel()
@@ -2157,17 +2154,17 @@ struct MoviesView: View {
     private func openCard(_ item: VODDisplayItem) {
         guard let title = RequestCards.title(of: item) else { return }
         if let hit = MediaServerManager.shared.plexItem(tmdbId: title.tmdbId, isMovie: title.isMovie) {
-            requestServerPage = hit
+            navPath.append(ServerTitleItems.item(hit))
         } else {
             requestPage = title
         }
     }
 
-    /// A grid poster: a playlist title opens its page, a request card its request page, a Plex
-    /// tile the Plex page.
+    /// A grid poster: a playlist title or a media server tile opens its title page (the same page
+    /// for both), a request card its request page.
     @ViewBuilder private func gridPoster(_ item: VODDisplayItem, width: CGFloat? = nil) -> some View {
         if PlexCards.isCard(item) {
-            Button { requestServerPage = PlexCards.item(of: item) } label: {
+            NavigationLink(value: item) {
                 // The media server's art, with its own headers: never the playlist server's.
                 VODPosterCard(item: item, headers: MediaServerManager.shared.serverImageHeaders(item.posterURL), badge: searchBadge(item))
                     .frame(width: width)
@@ -2188,7 +2185,7 @@ struct MoviesView: View {
     /// The long-press menu of a grid poster.
     @ViewBuilder private func gridMenu(_ item: VODDisplayItem) -> some View {
         if PlexCards.isCard(item) {
-            Button { requestServerPage = PlexCards.item(of: item) } label: { Label("Details", systemImage: "info.circle") }
+            Button { navPath.append(item) } label: { Label("Details", systemImage: "info.circle") }
         } else if RequestCards.isCard(item) {
             Button { openCard(item) } label: { Label("Details", systemImage: "info.circle") }
         } else {
@@ -2248,7 +2245,8 @@ struct MoviesView: View {
         let rows = watchlistEntries.filter { e in
             guard e.vodType == kindString else { return false }
             guard let sid else { return true }
-            return e.serverID == nil || e.serverID == sid
+            // A title only the media server has, saved from its page, is listed with the playlist's.
+            return e.serverID == nil || e.serverID == sid || Self.isServerTitle(e)
         }
         guard !rows.isEmpty else { watchlistItems = []; return }
         let wanted = Array(Set(rows.map(\.vodID)))
@@ -2262,6 +2260,11 @@ struct MoviesView: View {
                 rows.compactMap { e in byID[e.vodID] ?? MoviesView.syntheticItem(from: e) },
                 hiddenKeys: hidden, onlyHidden: false)
         }
+    }
+
+    /// A watchlist row saved from a server-only title's page (ServerShowSource).
+    private static func isServerTitle(_ e: WatchlistEntry) -> Bool {
+        e.serverID.flatMap { ServerShowSource.key(id: e.vodID, serverID: $0) } != nil
     }
 
     private static func syntheticItem(from e: WatchlistEntry) -> VODDisplayItem? {
@@ -2363,10 +2366,10 @@ struct MoviesView: View {
         }
     }
 
-    /// Details: the playlist's page, or Plex's for a title only Plex has.
+    /// Details: the title's page, the same one for a title only the media server has.
     private func heroDetails(_ page: MoviesHeroPage) {
         if page.plexOnly, let entry = page.plex {
-            plexDetail = plexTitle(of: entry)
+            navPath.append(ServerTitleItems.item(plexTitle(of: entry)))
         } else {
             navPath.append(page.item)
         }
@@ -4193,7 +4196,8 @@ struct VODPosterCard: View {
                 .aspectRatio(2/3, contentMode: .fit)
                 .overlay {
                     if fromPlex {
-                        MSRemoteImage(url: posterURL, headers: headers)
+                        // Its own server's sign-in, whichever list drew the card.
+                        MSRemoteImage(url: posterURL, headers: MediaServerManager.shared.serverImageHeaders(posterURL))
                     } else if posterURL != nil {
                         AuthPosterImage(url: posterURL, headers: headers)
                             .aspectRatio(2/3, contentMode: .fill)

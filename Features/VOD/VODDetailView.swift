@@ -263,9 +263,17 @@ struct VODDetailView: View {
     @State private var watchlisted = false
     /// The request page, opened from Get on Plex.
     @State private var requestPage: SeerrTitle?
-    /// Plex's page for this show, opened from Episodes on Plex.
-    @State private var plexEpisodes: ServerItem?
     @State private var plexPlaying: PlexPlayTarget?
+    /// A title only a media server has: the server's record of it, read when the page opens.
+    @State private var serverTitle: ServerItem?
+    /// That show's episodes on its server, by global key: where each plays from and the server's
+    /// place in it. Held on this page only (ServerShowSource).
+    @State private var serverEpisodes: [String: ServerItem] = [:]
+    /// The show's server did not answer for its episodes: said so, with Retry, rather than none shown.
+    @State private var serverEpisodesFailed = false
+    /// A server-only show's record on the request server, for Request Missing Seasons.
+    @State private var serverSeerrDetail: SeerrDetail?
+    @State private var serverRequestNote: String?
     /// Set once the person picks a season, so a late resume target does not move them off it.
     @State private var seasonPicked = false
     /// The season whose marks are about to go, while the person is asked.
@@ -276,8 +284,16 @@ struct VODDetailView: View {
     @Environment(\.openURL) private var openURL
     #endif
 
+    /// For a title only a media server has (a stand-in, ServerShowSource): its global key. Nil for
+    /// a playlist title.
+    private var serverKey: String? { ServerShowSource.key(id: item.id, serverID: item.serverID.uuidString) }
+    /// The server of a title only it has, as play buttons name it.
+    private var serverTag: String? { serverKey.map(ServerRef.tag(of:)) }
+
     /// A play button always says where it plays from.
-    private func playLabel(_ plain: String) -> String { "\(plain) from Playlist" }
+    private func playLabel(_ plain: String) -> String {
+        "\(plain) from \(serverKey.map(ServerRef.label(of:)) ?? "Playlist")"
+    }
 
     /// The episode the primary button plays: the newest unfinished
     /// progress row of this series; if the newest row is finished, the
@@ -314,7 +330,9 @@ struct VODDetailView: View {
     private func autoPlayIfAsked() async {
         guard MediaAutoPlay.pendingID == item.id else { return }
         MediaAutoPlay.pendingID = nil
-        if item.type == .movie {
+        if item.type == .movie, serverKey != nil {
+            if let copy = serverTitle { plexPlaying = PlexPlayTarget(item: copy, startMs: movieResumeMs) }
+        } else if item.type == .movie {
             guard let movie = fullMovie ?? item.movie,
                   let url = versionedMovieURL(movie) ?? movie.streamURL else { return }
             await resolveAndLaunch(url: url, title: VODDisplayItem.strippingTrailingYears(movie.name))
@@ -337,14 +355,20 @@ struct VODDetailView: View {
     }
     /// Plex's copy of this title, when Plex is connected and has it.
     private var plexCopy: ServerItem? {
-        mediaServer.plexCopy(isMovie: item.type == .movie, title: titleName, year: titleYear, tmdbId: titleTMDBID)
+        if let serverKey { return serverTitle ?? mediaServer.library.find(serverKey, isMovie: item.type == .movie) }
+        return mediaServer.plexCopy(isMovie: item.type == .movie, title: titleName, year: titleYear, tmdbId: titleTMDBID)
     }
     private var movieResumeMs: Int64 {
-        Int64(WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString) ?? 0)
+        if serverKey != nil { return serverTitle.map(ServerShowSource.resumeMs) ?? 0 }
+        return Int64(WatchProgressManager.getResumePosition(vodID: item.id, serverID: item.serverID.uuidString) ?? 0)
     }
     private var movieDurationMs: Int64 {
         let local = Int64(WatchProgressManager.snapshot(vodID: item.id, serverID: item.serverID.uuidString)?.durationMs ?? 0)
         return local > 0 ? local : (plexCopy?.durationMs ?? 0)
+    }
+    /// The show has been started: here, or for a server-only show on its server.
+    private var isWatching: Bool {
+        serverKey != nil ? serverEpisodes.values.contains { $0.viewCount > 0 || $0.viewOffsetMs > 0 } : !seriesProgressRows.isEmpty
     }
     /// This show's progress rows on this device.
     private var seriesProgressRows: [WatchProgress] {
@@ -370,7 +394,7 @@ struct VODDetailView: View {
     private var ratingIsTMDB: Bool { !(tmdbDetails?.voteAverage ?? "").isEmpty || art.rating(for: item) != nil }
 
     private var detailBadges: [String] {
-        var badges = [DetailCopy.sourceBadge(onServer: plexCopy != nil, inPlaylist: true)]
+        var badges = [DetailCopy.sourceBadge(onServer: plexCopy != nil, inPlaylist: serverKey == nil)]
         if let action = titleSources.requestAction, let status = DetailCopy.statusBadge(action) { badges.append(status) }
         return badges
     }
@@ -379,12 +403,35 @@ struct VODDetailView: View {
         titleSources.requestAction.flatMap { DetailCopy.statusCard($0, now: Date()) }
     }
 
-    /// The title on every server that has it, in the order servers are offered.
-    private var serverCopies: [ServerItem] { plexCopy.map { mediaServer.copies(of: $0) } ?? [] }
+    /// The title on every server that has it, in the order servers are offered. A server-only
+    /// title's own copy is left out: the page itself is that copy.
+    private var serverCopies: [ServerItem] {
+        let all = plexCopy.map { mediaServer.copies(of: $0) } ?? []
+        guard let serverTag else { return all }
+        return all.filter { ServerRef.tag(of: $0.ratingKey) != serverTag }
+    }
 
     private var detailPlays: [DetailPlay] {
         var plays: [DetailPlay] = []
-        if item.type == .movie {
+        if item.type == .movie, serverKey != nil {
+            let resume = movieResumeMs
+            let duration = movieDurationMs
+            plays.append(DetailPlay(
+                label: serverTitle == nil ? "Loading…" : playLabel(resume > 0 ? "Resume" : "Play"),
+                detail: resume > 0 ? DetailCopy.timeLeft(positionMs: resume, durationMs: duration) : nil,
+                progress: resume > 0 ? DetailCopy.progress(positionMs: resume, durationMs: duration) : nil
+            ) {
+                if let copy = serverTitle { plexPlaying = PlexPlayTarget(item: copy, startMs: resume) }
+            })
+            for copy in serverCopies {
+                let resuming = copy.viewOffsetMs > 0 && copy.viewCount == 0
+                plays.append(DetailPlay(
+                    label: "Play from \(ServerRef.label(of: copy.ratingKey))",
+                    detail: resuming ? DetailCopy.timeLeft(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil,
+                    progress: resuming ? DetailCopy.progress(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil
+                ) { plexPlaying = PlexPlayTarget(item: copy, startMs: copy.viewOffsetMs) })
+            }
+        } else if item.type == .movie {
             let movie = fullMovie ?? item.movie
             let url = movie.flatMap { versionedMovieURL($0) ?? $0.streamURL }
             let resume = movieResumeMs
@@ -421,7 +468,8 @@ struct VODDetailView: View {
                 PlexNextEpisode.PlaylistNext(season: $0.episode.seasonNumber, episode: $0.episode.episodeNumber,
                                              resuming: $0.resuming, seenMs: $0.seenMs)
             }
-            for next in titleSources.serverNext(playlist: playlistNext) {
+            // A server-only show's own server is the button above.
+            for next in titleSources.serverNext(playlist: playlistNext) where ServerRef.tag(of: next.item.ratingKey) != serverTag {
                 let ep = next.item
                 plays.append(DetailPlay(
                     label: "\(next.resuming ? "Resume" : "Play") S\(ep.season ?? 0) E\(ep.episode ?? 0) from \(ServerRef.label(of: ep.ratingKey))"
@@ -461,8 +509,15 @@ struct VODDetailView: View {
         })
         if item.type == .series {
             for copy in serverCopies {
-                list.append(DetailAction(label: "Episodes on \(ServerRef.label(of: copy.ratingKey))", icon: .episodes) { plexEpisodes = copy })
+                list.append(DetailAction(label: "Episodes on \(ServerRef.label(of: copy.ratingKey))", icon: .episodes) {
+                    pushDetail(ServerTitleItems.item(copy))
+                })
             }
+        }
+        if serverKey != nil, mediaServer.mayRequest, let d = serverSeerrDetail, d.seasons.contains(where: { $0.requestable }) {
+            list.append(DetailAction(label: "Request Missing Seasons", icon: .request, accent: true, tvRow: true) {
+                Task { await requestMissingSeasons(d) }
+            })
         }
         if titleSources.requestAction == .request, mediaServer.mayRequest, let title = titleSources.requestTitle {
             list.append(DetailAction(label: DetailCopy.getOnServer, icon: .request, accent: true, tvRow: true) {
@@ -473,7 +528,11 @@ struct VODDetailView: View {
             list.append(DetailAction(label: "Trailer", icon: .trailer) { openDetailLink(url, trailer: true) })
         }
         if item.type == .movie {
-            if movieResumeMs > 0 {
+            if movieResumeMs > 0, serverKey != nil {
+                list.append(DetailAction(label: "Start Over", icon: .startOver) {
+                    if let copy = serverTitle { plexPlaying = PlexPlayTarget(item: copy, startMs: 0, fromStart: true) }
+                })
+            } else if movieResumeMs > 0 {
                 list.append(DetailAction(label: "Start Over", icon: .startOver) {
                     let movie = fullMovie ?? item.movie
                     guard let movie, let url = versionedMovieURL(movie) ?? movie.streamURL, !isResolvingURL else { return }
@@ -529,15 +588,15 @@ struct VODDetailView: View {
     /// Reloads what Plex and the request server add whenever the library or a request moves on.
     private var titleSourcesKey: String {
         let requests = mediaServer.openRequests.map { "\($0.title.key)\($0.percent ?? -1)" }.joined(separator: ",")
-        return "\(titleTMDBID ?? "")|\(mediaServer.libraryLoaded)|\(mediaServer.plexMovies.count)|\(mediaServer.plexShows.count)|\(mediaServer.severalRead)|\(requests)|\(seriesProgressRows.isEmpty)"
+        return "\(titleTMDBID ?? "")|\(mediaServer.libraryLoaded)|\(mediaServer.plexMovies.count)|\(mediaServer.plexShows.count)|\(mediaServer.severalRead)|\(requests)|\(isWatching)"
     }
 
     #if os(iOS)
     /// Phone and iPad: the poster hero, the play buttons and the round actions.
     private var phoneHeader: some View {
         DetailPhoneHeader(
-            backdrop: DetailArt(url: detailBackdropURL ?? detailPosterURL, headers: serverHeaders(), fromPlaylist: true),
-            poster: DetailArt(url: detailPosterURL, headers: serverHeaders(), fromPlaylist: true),
+            backdrop: DetailArt(url: detailBackdropURL ?? detailPosterURL, headers: serverHeaders(for: detailBackdropURL ?? detailPosterURL), fromPlaylist: true),
+            poster: DetailArt(url: detailPosterURL, headers: serverHeaders(for: detailPosterURL), fromPlaylist: true),
             title: item.displayName, meta: detailMeta, rating: detailRating,
             ratingLabel: ratingIsTMDB ? "TMDB" : nil, badges: detailBadges,
             plays: detailPlays, status: detailStatus, actions: detailActions)
@@ -641,6 +700,7 @@ struct VODDetailView: View {
                         #if os(tvOS)
                         tvMovieHero
                         if item.type == .series { confirmsSeasonClear(tvSeasonsSection) }
+                        if item.type == .series { serverEpisodesRetry }
                         #endif
                     } else {
                         #if os(iOS)
@@ -658,6 +718,7 @@ struct VODDetailView: View {
                     }
                     if item.type == .series, !usesTVMovieLayout {
                         confirmsSeasonClear(episodeSection)
+                        serverEpisodesRetry
                     }
                     #if os(iOS)
                     // Phone: the same TMDB-recommendations-in-library strip
@@ -774,7 +835,7 @@ struct VODDetailView: View {
         }
         .task(id: titleSourcesKey) {
             await titleSources.load(isMovie: item.type == .movie, title: titleName, year: titleYear,
-                                    tmdbId: titleTMDBID, watching: !seriesProgressRows.isEmpty)
+                                    tmdbId: titleTMDBID, watching: isWatching)
         }
         .onAppear { watchlisted = WatchlistManager.contains(item) }
         .onChange(of: seasonSeatKey) { _, _ in seatSelectedSeason() }
@@ -794,8 +855,14 @@ struct VODDetailView: View {
             }
         }
         .sheet(item: $requestPage) { title in NavigationStack { SeerrTitleView(title: title) } }
-        .sheet(item: $plexEpisodes) { show in NavigationStack { PlexDetailView(item: show) } }
-        .fullScreenCover(item: $plexPlaying) { PlexPlayerView(target: $0) }
+        // What was watched moves the next episode and the progress: read again once the server has it.
+        .fullScreenCover(item: $plexPlaying, onDismiss: {
+            guard let serverKey else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                await loadServerTitle(serverKey)
+            }
+        }) { PlexPlayerView(target: $0) }
         #if os(tvOS)
         .fullScreenCover(item: $bioPerson) { person in
             PersonBioSheet(person: person, resolve: resolveKnownFor)
@@ -1011,7 +1078,7 @@ struct VODDetailView: View {
     /// 2026-09-04: could not reach Cast & Crew).
     @State private var peopleEpisodeID: String?
     private var tvMovieHero: some View {
-        TVDetailHero(art: DetailArt(url: tvHeroURL, headers: serverHeaders(), fromPlaylist: true),
+        TVDetailHero(art: DetailArt(url: tvHeroURL, headers: serverHeaders(for: tvHeroURL), fromPlaylist: true),
                      title: item.displayName, meta: detailMeta, rating: detailRating, plot: mergedPlot,
                      badges: detailBadges) {
             // Play, Watchlist and Get on Plex in the row; the rest in More, so none is clipped.
@@ -1097,7 +1164,7 @@ struct VODDetailView: View {
                             ForEach(episodes) { ep in
                                 TVEpisodeCard(episode: ep, title: episodeTitle(ep),
                                               stillURL: episodeStillURL(ep),
-                                              headers: serverHeaders(),
+                                              headers: serverHeaders(for: episodeStillURL(ep)),
                                               progress: progressByEpisodeID[ep.id]) {
                                     playEpisode(ep)
                                 }
@@ -1138,7 +1205,9 @@ struct VODDetailView: View {
     /// Long press on an episode card. Watched writes a finished row (kept
     /// so Continue Watching can advance past it); Unwatched deletes it.
     private func toggleWatched(_ ep: VODEpisode, watched: Bool) {
-        if watched {
+        if serverKey != nil {
+            markOnServer([ep.id], watched: watched)
+        } else if watched {
             WatchProgressManager.save(
                 vodID: ep.id, title: episodeLaunchTitle(ep), positionMs: 0, durationMs: 0,
                 posterURL: ep.posterURL?.absoluteString, vodType: "episode", isFinished: true,
@@ -1180,6 +1249,10 @@ struct VODDetailView: View {
     }
 
     private func markSeason(_ season: VODSeason, watched: Bool) {
+        if serverKey != nil {
+            markOnServer(season.episodes.map(\.id), watched: watched)
+            return
+        }
         let episodes = season.episodes.sorted { $0.episodeNumber < $1.episodeNumber }.map { ep in
             WatchProgressManager.SeasonEpisode(
                 vodID: ep.id, title: episodeLaunchTitle(ep), posterURL: ep.posterURL?.absoluteString,
@@ -1187,6 +1260,23 @@ struct VODDetailView: View {
                 seriesID: ep.seriesID, seasonNumber: ep.seasonNumber, episodeNumber: ep.episodeNumber)
         }
         WatchProgressManager.markSeason(episodes, watched: watched)
+    }
+
+    /// A server-only show's episodes marked: on its server only (and every other server that has
+    /// them), never in this device's progress or sync. The page shows the mark at once.
+    private func markOnServer(_ ids: [String], watched: Bool) {
+        let now = Int64(Date().timeIntervalSince1970)
+        let episodes = ids.compactMap { serverEpisodes[$0] }
+        for ep in episodes { serverEpisodes[ep.ratingKey] = ServerShowSource.marked(ep, watched: watched, nowSec: now) }
+        let titles = episodes.map { WatchedTitle($0) }
+        guard !titles.isEmpty else { return }
+        Task {
+            if titles.count == 1 {
+                await mediaServer.markWatched(titles[0], watched: watched)
+            } else {
+                await mediaServer.markWatched(titles, watched: watched)
+            }
+        }
     }
 
     /// Asked before a season's marks and resume points go.
@@ -1272,7 +1362,7 @@ struct VODDetailView: View {
                     HStack(alignment: .top, spacing: 32) {
                         ForEach(relatedItems) { related in
                             Button { pushDetail(related) } label: {
-                                VODPosterCard(item: related, headers: serverHeaders(), badge: MediaServerManager.shared.posterBadge(related))
+                                VODPosterCard(item: related, headers: playlistHeaders(of: related), badge: MediaServerManager.shared.posterBadge(related))
                                     .frame(width: 200)
                             }
                             .buttonStyle(MoviesPosterFocusStyle())
@@ -1311,7 +1401,7 @@ struct VODDetailView: View {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(relatedItems) { related in
                             Button { pushDetail(related) } label: {
-                                VODPosterCard(item: related, headers: serverHeaders(), badge: MediaServerManager.shared.posterBadge(related))
+                                VODPosterCard(item: related, headers: playlistHeaders(of: related), badge: MediaServerManager.shared.posterBadge(related))
                                     .frame(width: 110)
                             }
                             .buttonStyle(.plain)
@@ -1690,7 +1780,7 @@ struct VODDetailView: View {
             ep: ep,
             title: episodeTitle(ep),
             stillURL: episodeStillURL(ep),
-            headers: serverHeaders(),
+            headers: serverHeaders(for: episodeStillURL(ep)),
             progress: progressByEpisodeID[ep.id]
         ) {
             playEpisode(ep)
@@ -1702,6 +1792,8 @@ struct VODDetailView: View {
     /// part way here too (Android ServerMarks, 2026-12-18). Empty for a movie.
     private var progressByEpisodeID: [String: WatchMark] {
         guard item.type == .series else { return [:] }
+        // A server-only show: the server's own place in each episode, nothing of this device's.
+        if serverKey != nil { return ServerShowSource.marks(Array(serverEpisodes.values)) }
         let seriesID = item.id
         var map: [String: WatchMark] = [:]
         for wp in allEpisodeProgress where wp.seriesID == seriesID {
@@ -1752,6 +1844,12 @@ struct VODDetailView: View {
 
     /// `fromStart`: Play from Beginning, ignore the saved resume point.
     private func playEpisode(_ ep: VODEpisode, fromStart: Bool = false) {
+        // A server-only show's episode plays from its server, which keeps its progress.
+        if serverKey != nil {
+            guard let found = serverEpisodes[ep.id] else { return }
+            plexPlaying = PlexPlayTarget(item: found, startMs: fromStart ? 0 : found.viewOffsetMs, fromStart: fromStart)
+            return
+        }
         // v1.8.17: honor a picked version by pinning the episode URL to
         // the chosen provider account. Falls back to the default URL
         // (server priority + failover) when no version is selected.
@@ -2202,9 +2300,17 @@ struct VODDetailView: View {
         isPlaying = true
     }
 
-    private func serverHeaders() -> [String: String] {
+    /// The sign-in an image of this page needs: the playlist server's, or for a server-only title
+    /// that of the media server the address is on (none for any other address, such as TMDB's).
+    private func serverHeaders(for url: URL? = nil) -> [String: String] {
+        if serverKey != nil { return mediaServer.serverImageHeaders(url) }
         guard let server else { return [:] }
         return server.authHeaders
+    }
+
+    /// A Related title's own playlist server's sign-in.
+    private func playlistHeaders(of other: VODDisplayItem) -> [String: String] {
+        servers.first { $0.id == other.serverID }?.authHeaders ?? [:]
     }
 
     private func metaRow(label: String, value: String) -> some View {
@@ -2415,7 +2521,7 @@ struct VODDetailView: View {
 
     /// Lets Plex, when connected, find its copy of this title so progress is reported and resumed.
     private func noteMediaServerOpened() {
-        guard MediaServerManager.shared.serverConnected else { return }
+        guard serverKey == nil, MediaServerManager.shared.serverConnected else { return }
         switch item.type {
         case .movie:
             let movie = fullMovie ?? item.movie
@@ -2434,6 +2540,10 @@ struct VODDetailView: View {
     }
 
     private func loadDetail() async {
+        if let serverKey {
+            await loadServerTitle(serverKey)
+            return
+        }
         guard let server else { return }
 
         switch item.type {
@@ -2536,6 +2646,81 @@ struct VODDetailView: View {
             seatSelectedSeason(orFirst: true)
         case .episode:
             break
+        }
+    }
+}
+
+// MARK: - Titles only a media server has
+
+extension VODDetailView {
+    /// Reads a server-only title from its server: the title, and a show's episodes with the
+    /// server's place in each. Run again after a play, so the next episode and progress move on.
+    @MainActor
+    fileprivate func loadServerTitle(_ key: String) async {
+        let isMovie = item.type == .movie
+        if fullMovie == nil, let preview = item.movie { fullMovie = preview }
+        if fullSeries == nil, let preview = item.series { fullSeries = preview }
+        let known = serverTitle ?? mediaServer.library.find(key, isMovie: isMovie)
+        if var full = await mediaServer.fullItem(key) {
+            if full.tmdbId == nil { full.tmdbId = known?.tmdbId }
+            if full.thumb == nil { full.thumb = known?.thumb }
+            serverTitle = full
+        } else if serverTitle == nil {
+            serverTitle = known
+        }
+        guard let title = serverTitle else {
+            serverEpisodesFailed = !isMovie
+            return
+        }
+        if isMovie {
+            fullMovie = ServerTitleItems.movie(title, pageID: item.id)
+            return
+        }
+        if fullSeries?.seasons.isEmpty ?? true { isLoadingDetail = true }
+        let found = await mediaServer.episodes(of: title)
+        isLoadingDetail = false
+        guard let found else {
+            serverEpisodesFailed = serverEpisodes.isEmpty
+            return
+        }
+        serverEpisodesFailed = false
+        serverEpisodes = Dictionary(found.map { ($0.ratingKey, $0) }) { first, _ in first }
+        fullSeries = ServerTitleItems.series(title, pageID: item.id, episodes: found)
+        seatSelectedSeason(orFirst: true)
+        if mediaServer.seerrConnected, let id = title.tmdbId.flatMap(Int.init) {
+            serverSeerrDetail = await mediaServer.detail(tmdbId: id, isMovie: false)
+        }
+    }
+
+    /// Asks the request server for the seasons its server lacks, as the server's own page did.
+    fileprivate func requestMissingSeasons(_ d: SeerrDetail) async {
+        let missing = d.seasons.filter(\.requestable).map(\.number)
+        let result = await mediaServer.request(tmdbId: d.title.tmdbId, isMovie: false, seasons: missing)
+        serverRequestNote = MSRequestCopy.result(result)
+        serverSeerrDetail = await mediaServer.detail(tmdbId: d.title.tmdbId, isMovie: false)
+    }
+
+    /// The show's server did not answer: said so, with Retry. And what a request just did.
+    @ViewBuilder
+    fileprivate var serverEpisodesRetry: some View {
+        if let note = serverRequestNote {
+            Text(note).scaledFont(.footnote).foregroundColor(Color.contrastText(.textSecondary))
+                .padding(.horizontal, usesTVMovieLayout ? 56 : 16)
+                .padding(.top, 8)
+        }
+        if serverEpisodesFailed, let serverKey, fullSeries?.seasons.isEmpty ?? true {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("\(ServerRef.label(of: serverKey)) did not answer, so the episodes could not be shown.")
+                    .scaledFont(.callout).foregroundColor(Color.contrastText(.textSecondary))
+                Button("Retry") {
+                    Task {
+                        mediaServer.retryServer(of: serverKey)
+                        await loadServerTitle(serverKey)
+                    }
+                }
+            }
+            .padding(.horizontal, usesTVMovieLayout ? 56 : 16)
+            .padding(.vertical, 12)
         }
     }
 }

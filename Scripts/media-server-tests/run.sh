@@ -42,6 +42,7 @@ SOURCES=(
     "$SRC/SweepLaneMark.swift"
     "$SRC/BrowseArt.swift"
     "$SRC/MediaState.swift"
+    "$SRC/ServerShowSource.swift"
     "$SRC/MediaCopyText.swift"
     "$SRC/RequestRules.swift"
     "$SRC/MediaGates.swift"
@@ -80,6 +81,7 @@ TESTS=(
     LogicTests.swift
     ReviewFixTests.swift
     WatchEverywhereTests.swift
+    ServerShowSourceTests.swift
 )
 
 # Titles only the media server has never reach a sync row: every sync path takes ServerOnlyMarks.
