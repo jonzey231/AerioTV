@@ -1,6 +1,6 @@
 ---
 name: media-server-debugging
-description: Finds the cause of a media server problem from what a person sees - missing or duplicate titles, missing posters, the wrong resume episode, watched state not moving, a lost sign-in or another profile's data, setup not reaching another device, playback errors or a conversion that never ends, a wrong Request button, slow or empty rows. Use when given a bug report, log or screenshot about Plex, Emby, Jellyfin or requests, before changing code.
+description: Finds the cause of a media server problem from what a person sees - missing or duplicate titles, wrong titles in a collection, missing posters, the wrong resume episode, watched state not moving, a lost sign-in or another profile's data, setup not reaching another device, playback errors or a conversion that never ends, a wrong Request button, slow or empty rows. Use when given a bug report, log or screenshot about Plex, Emby, Jellyfin or requests, before changing code.
 ---
 # Finding a media server problem
 
@@ -16,9 +16,10 @@ it is stored) or go away (then it was in memory); is the server's own app right?
 
 | Seen | Likely cause | Look at |
 |---|---|---|
-| Titles of one server missing | Silent server left alone 20 seconds; libraries not chosen; sign-in unreadable | `reach(_:)`, `ServerLibraryReader.chosen(_:_:)`, `config` `libraryKeys` |
+| Titles of one server missing | Another server answered, so the library counts as loaded (a known limit); a first read that broke off; silent server left alone 20 seconds; libraries not chosen; sign-in unreadable | `libraryLoaded`, `ServerRows`, `reach(_:)`, `ServerLibraryReader.chosen(_:_:)`, `config` `libraryKeys` |
 | All server titles missing from the grid | Playlist catalog not on screen yet, a genre filter is on, or hidden titles are shown | `ServerTiles.wanted(serverConnected:hasViews:catalog:)`, `ServerTiles.join(filtered:listed:catalog:)` |
 | Same title twice | No TMDB id on one side; years differ; two titles share name and year (kept apart on purpose) | `TitleMatcher`, `PlaylistNameMatch`, `MultiServerLibrary` |
+| Wrong titles in a holiday collection | A saved list of row ids used with another database file or another import | `catalogStamp`, `CollectionCacheKey`, `docs/MediaServers.md` section 4 |
 | Badge wrong but page right, or the reverse | Different matching paths; `knownTitleDifferences` lists known ones | `PlexCopyIndex`, `plexCopy` |
 | Posters missing | Headers not from the title's server; server not reached yet, so no address; wrong thumb form | `serverImageHeaders(_:)`, `plexPoster`, `ServerRef.thumb(_:)` |
 | Wrong episode on Play | The playlist's next episode not passed; "last watched" missing from the answer; milliseconds compared with seconds | `PlexNextEpisode`, `tvSeriesTarget` in `VODDetailView`, the parser's `lastViewedAt` |

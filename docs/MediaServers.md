@@ -113,7 +113,8 @@ perProfile, shared and unapplied belong to the device. Keychain names come only 
 - `library.copies(of:isMovie:)` gives a title's copy on each server, in the order servers are
   offered (by label). Every one gets its own play button, naming its server.
 - A partial read never replaces an earlier full one, and one server's failure changes only its own
-  titles (`ServerRows`, `MultiServerLibrary.take`).
+  titles (`ServerRows`, `MultiServerLibrary.take`). A first read that broke off before any title is no
+  answer, not an empty library.
 - Servers are asked side by side through `ServerLibraryReader.each`. Never loop over them in turn.
 - One of each kind at a time: signing in to a second Emby server replaces the first.
 
@@ -136,7 +137,8 @@ Do not add to these.
   (`retryServer(of:)`, `reconnect(_:)`).
 - Plex: `ensureLink()` tries the stored addresses, then asks plex.tv for new ones. One search is
   shared by everyone waiting.
-- No answer clears nothing on screen, and a failed screen offers Retry.
+- No answer clears nothing on screen, and a failed screen should offer Retry. The library screens do
+  not yet (Known limits).
 - After every `await`, check that the answer still belongs here. In the manager: take
   `let profile = scope` before, and compare after; for one server's answer also compare
   `serverTurns`, which moves when that server is signed out of, replaced, or the profile changes.
@@ -154,6 +156,13 @@ Do not add to these.
 - `reloadLibrary(changed:)` reads 200 titles a page and always finishes, also when the page that asked
   goes away (`ServerLibraryReader.toTheEnd`). `reloadLibraryIfStale()` reads again after a minute and
   never while something plays (`mayWorkInBackground`).
+- `libraryLoaded` means at least one server answered, not all of them. Do not read it as "nothing is
+  missing".
+- The playlist's catalog is on disk: a database, and beside it saved holiday collections that hold its row
+  ids (`VODCatalogStore`). On Apple TV both are in Caches, where the system may delete either one alone
+  (`AppCacheDirectory`), and a new database gives out the same row ids again. So anything saved with row
+  ids carries the identity of its database file, as `catalogStamp` does. The collection tests are
+  `Scripts/vod-collection-tests/run.sh`.
 - Matching to the playlist: by TMDB id, else by cleaned title and year when exactly one title fits.
   An unclear match stays apart. A wrong pair would move someone's place in another film.
 - There are three matching paths: `TitleMatcher` (whole lists), `PlaylistServerLink` (one playlist
@@ -349,6 +358,8 @@ how to add to it.
 - `MediaPlaylistWatch` keeps its pairs and episode marks through a profile switch, and a movie it once
   found on no server is not looked for again until the app restarts.
 - A report still on its way when the profile switches is sent, or held, under the new profile's account.
+- When one server answers and another does not, the library counts as loaded: the silent server's titles are
+  missing until a later read, and the library screens show no message and no Retry.
 - With no playlist library, a My Requests card in the Library view (`PlexBrowseView`) does nothing
   until the server has the title.
 - `msFetchImageData` follows redirects with the token's headers.
