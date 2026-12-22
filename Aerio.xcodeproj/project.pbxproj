@@ -133,6 +133,7 @@
 		0F4B69220FA8BC283C66A689 /* WelcomeSyncChain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 726BF4C46D7BD370C1BC6735 /* WelcomeSyncChain.swift */; };
 		FFB4DB71773FE2823D74E10B /* AddProfilesStepView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AB238ED496BD1AF5582F178 /* AddProfilesStepView.swift */; };
 		5A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift */; };
+		D0DEAD000000000000B00001 /* VodDeadSpot.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0DEAD000000000000F00001 /* VodDeadSpot.swift */; };
 		5B9C3D4E2F6A718903BB5C6D /* SyncManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B9C3D4E2F6A718903BB5C6D /* SyncManager.swift */; };
 		5A11C0DE0000000000000101 /* SyncRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A11C0DE0000000000000001 /* SyncRules.swift */; };
 		E5A3C0DE0000000000000101 /* LiveSearchMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A3C0DE0000000000000001 /* LiveSearchMatcher.swift */; };
@@ -180,6 +181,7 @@
 		6A1D3E2F4B5C6D7E8F901A2C /* GuideJumpSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A1D3E2F4B5C6D7E8F901A2B /* GuideJumpSheet.swift */; };
 		6A1D3E2F4B5C6D7E8F901A2D /* GuideJumpSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A1D3E2F4B5C6D7E8F901A2B /* GuideJumpSheet.swift */; };
 		6A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift */; };
+		D0DEAD000000000000B00002 /* VodDeadSpot.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0DEAD000000000000F00001 /* VodDeadSpot.swift */; };
 		6AFEBD1C481F02C363B48866 /* Manifest.lock in Resources */ = {isa = PBXBuildFile; fileRef = C8918F8C279C6028AA7BC86D /* Manifest.lock */; };
 		6B91E10A20F4B86799998C43 /* AppearanceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C791BC8B23CD3EAA3E65BE1 /* AppearanceSettingsView.swift */; };
 		6B9C3D4E2F6A718903BB5C6D /* SyncManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B9C3D4E2F6A718903BB5C6D /* SyncManager.swift */; };
@@ -540,6 +542,7 @@
 		46392B1A3F9F7A8DAB800DC8 /* SettingsControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsControls.swift; sourceTree = "<group>"; };
 		46BC9C3B09ACE5A89FC5C0E9 /* Pods-Aerio_iOS-dummy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "Pods-Aerio_iOS-dummy.m"; sourceTree = "<group>"; };
 		4A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainHelper.swift; sourceTree = "<group>"; };
+		D0DEAD000000000000F00001 /* VodDeadSpot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VodDeadSpot.swift; sourceTree = "<group>"; };
 		4B9C3D4E2F6A718903BB5C6D /* SyncManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncManager.swift; sourceTree = "<group>"; };
 		5A11C0DE0000000000000001 /* SyncRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncRules.swift; sourceTree = "<group>"; };
 		E5A3C0DE0000000000000001 /* LiveSearchMatcher.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LiveSearchMatcher.swift; sourceTree = "<group>"; };
@@ -1271,6 +1274,7 @@
 				68C828711A3654526E9E9D04 /* ViewModels */,
 				A144EEEE5555EEEE5555EEEE /* AerioObjC */,
 				4A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift */,
+				D0DEAD000000000000F00001 /* VodDeadSpot.swift */,
 				265A7DFCEC12544455827DB3 /* ReminderManager.swift */,
 				4B9C3D4E2F6A718903BB5C6D /* SyncManager.swift */,
 				5A11C0DE0000000000000001 /* SyncRules.swift */,
@@ -1658,6 +1662,7 @@
 				DB7474780DADD2D4B35AE071 /* SearchView.swift in Sources */,
 				D0C107746AE8D043B81554D2 /* ServerConnectionViewModel.swift in Sources */,
 				5A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift in Sources */,
+				D0DEAD000000000000B00001 /* VodDeadSpot.swift in Sources */,
 				565A7DFCEC12544455827DB3 /* ReminderManager.swift in Sources */,
 				5B9C3D4E2F6A718903BB5C6D /* SyncManager.swift in Sources */,
 				5A11C0DE0000000000000101 /* SyncRules.swift in Sources */,
@@ -1868,6 +1873,7 @@
 				B5AE22380A5D13659655A5CD /* SearchView.swift in Sources */,
 				349A1C11393E9A07EDE93974 /* ServerConnectionViewModel.swift in Sources */,
 				6A8B2C3D1E5F607892AA4B5C /* KeychainHelper.swift in Sources */,
+				D0DEAD000000000000B00002 /* VodDeadSpot.swift in Sources */,
 				665A7DFCEC12544455827DB3 /* ReminderManager.swift in Sources */,
 				6B9C3D4E2F6A718903BB5C6D /* SyncManager.swift in Sources */,
 				5A11C0DE0000000000000201 /* SyncRules.swift in Sources */,

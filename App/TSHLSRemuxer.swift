@@ -4931,6 +4931,8 @@ final class AVPStallWatchdog {
     /// build mid-flight). nil = no probe (live/direct), old behavior.
     private let mediaBytes: (() -> Int64)?
     private var lastMediaBytes: Int64 = -1
+    /// Silent polls a WAITING player gets before it counts as frozen.
+    var waitingFuse = 4
     /// True when the source is a known audio-only program (GH #90): the
     /// item legitimately reports presentationSize 0x0, so that is not a
     /// death verdict there. The clock checks still apply.
@@ -5111,7 +5113,7 @@ final class AVPStallWatchdog {
                     // ~2 polls. A WAITING one gets a longer fuse (4): a
                     // flow-control-suspended stream can look idle for a
                     // poll while the pipeline is healthy.
-                    if stuckPolls >= (status == .playing ? 2 : 4) {
+                    if stuckPolls >= (status == .playing ? 2 : waitingFuse) {
                         die(String(format: "playback frozen (clock stuck at %.2fs while not paused)", t))
                         return
                     }
@@ -6180,6 +6182,12 @@ struct AVPlayerMultiviewTile: View {
     /// 3.6min went straight to the card). Two fresh pipelines before
     /// giving up absorbs a one-time flip AND a flip-back.
     @State private var mismatchAutoRetries = 0
+    /// Recovery from a part of a movie the server will not send.
+    @State private var vodDeadSpot = VodDeadSpot()
+    /// The movie's address with a new server session, once one was needed.
+    @State private var vodFreshSessionURL: URL?
+    /// Part of the movie was skipped and the viewer has not been told yet.
+    @State private var vodSkipNoticeDue = false
     /// Server-busy (HTTP 502/503) retries at tile start, with backoff:
     /// Dispatcharr answers 503 while it is still tearing down the previous
     /// connection for the same channel (fullscreen -> multiview tile, fast
@@ -6745,6 +6753,9 @@ struct AVPlayerMultiviewTile: View {
             redirectHLSTarget = nil
             forceHLSStartedAt = nil
             mismatchAutoRetries = 0
+            vodDeadSpot = VodDeadSpot()
+            vodFreshSessionURL = nil
+            vodSkipNoticeDue = false
             serverBusyRetries = 0
             channelStoppingRetries = 0
             channelStoppingWaited = 0
@@ -7763,6 +7774,64 @@ struct AVPlayerMultiviewTile: View {
     /// engine disabled (test flag, see PlaybackFeatureFlags), the
     /// failure stays ON SCREEN instead of being silently rescued - the
     /// whole point of the no-mpv field test is to see what breaks.
+    /// A frozen movie or episode: restart through a new server session, then
+    /// further ahead (VodDeadSpot). True when a restart is under way.
+    /// Recordings are left to the normal retry.
+    private func recoverFromVodDeadSpot(_ reason: String) -> Bool {
+        guard isVOD, tileError == nil, !streamURL.isFileURL,
+              !streamURL.path.contains("/recordings/") else { return false }
+        // The server refused the new session (a stream limit, say): the
+        // normal retry goes back to the address that was working.
+        if vodFreshSessionURL != nil, reason.contains("HTTP ") {
+            vodFreshSessionURL = nil
+            return false
+        }
+        let frozen = reason.hasPrefix("playback frozen")
+        let restartFailed = vodDeadSpot.isRecovering
+            && (reason.contains("never became ready") || reason.contains("timed out")
+                || reason.contains("segment build failures"))
+        guard frozen || restartFailed else { return false }
+        let position = progressStore.currentMs
+        guard let step = vodDeadSpot.next(positionMs: position, durationMs: progressStore.durationMs) else { return false }
+        let target: Int32
+        switch step {
+        case .freshSession(let ms): target = ms
+        case .skip(let ms):
+            target = ms
+            vodSkipNoticeDue = true
+        case .goBack(let ms):
+            vodSkipNoticeDue = false
+            debugLog("[RECOVER] nothing loaded past \(ms)ms either; back to where it froze title=\(channelName)")
+            progressStore.currentMs = ms
+            progressStore.explicitResumeMs = ms
+            return false
+        }
+        vodFreshSessionURL = VodDeadSpot.freshSessionURL(streamURL)
+        debugLog("[RECOVER] movie frozen at \(position)ms (\(reason)); restarting at \(target)ms "
+            + "newSession=\(vodFreshSessionURL != nil) skipping=\(vodDeadSpot.hasSkipped) title=\(channelName)")
+        progressStore.explicitResumeMs = target
+        stop()
+        statusText = "Retrying..."
+        // A beat for the old connection to close, as in the generic retry.
+        let token = teardownToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            guard token == teardownToken else { return }
+            start()
+        }
+        return true
+    }
+
+    /// The picture is back after skipping part of the title: say so.
+    private func showVodSkipNotice() {
+        vodSkipNoticeDue = false
+        let notice = "Skipped a part that wouldn't load"
+        let store = progressStore
+        store.liveResumeNotice = notice
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if store.liveResumeNotice == notice { store.liveResumeNotice = nil }
+        }
+    }
+
     private func failOrFallback(_ reason: String) {
         #if os(iOS)
         // Quiesced (or mid-quiesce) for background: any error racing the
@@ -7954,6 +8023,7 @@ struct AVPlayerMultiviewTile: View {
             }
             return
         }
+        if recoverFromVodDeadSpot(reason) { return }
         // A live 503 that Dispatcharr EXPLAINED (Logan 2026-09-12: never
         // assume the cause in the copy, and fail over when the server says
         // it has no stream). Two different servers hide behind one status
@@ -9024,10 +9094,12 @@ struct AVPlayerMultiviewTile: View {
     }
 
     private func startVOD() {
+        let originalURL = self.streamURL
+        let streamURL = vodFreshSessionURL ?? originalURL
         var ext = streamURL.pathExtension.lowercased()
         // Version URLs carry no extension; the AirPlay version fallback
         // leaves the server-reported container for the copy it switched to.
-        if ext.isEmpty, let hint = MultiviewStore.shared.vodDirectContainerHint, hint.url == streamURL {
+        if ext.isEmpty, let hint = MultiviewStore.shared.vodDirectContainerHint, hint.url == originalURL {
             ext = hint.ext
             debugLog("[AVP-MV] VOD container hint \(ext) from the server; skipping the MKV probe title=\(channelName)")
         }
@@ -9904,6 +9976,7 @@ struct AVPlayerMultiviewTile: View {
             // the same moment (it owns the clock-advance detection).
             guard !firstFrameSeen else { return }
             firstFrameSeen = true
+            if vodSkipNoticeDue { showVodSkipNotice() }
             failedChannelID = nil
             clearLiveFailureDisplay("first frame")
             if let started = forceHLSStartedAt {
@@ -10012,6 +10085,16 @@ struct AVPlayerMultiviewTile: View {
         // channel swap (currentItem changes); stop() invalidates it on teardown.
         stallWatchdog?.cancel()
         let progressServer = mkvServer
+        // Direct movies: media loaded so far, so a slow connection is not
+        // taken for a dead spot and skipped.
+        var directMovieLoaded: (() -> Int64)?
+        if isVOD {
+            directMovieLoaded = { [weak playerItem] in
+                guard let range = playerItem?.loadedTimeRanges.last?.timeRangeValue else { return 0 }
+                let end = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
+                return end.isFinite ? Int64(end * 1000) : 0
+            }
+        }
         let watchdog = AVPStallWatchdog(
             player: avPlayer, item: playerItem, label: "tile \(channelName)",
             // TS remux tiles: closed segments are the progress signal. A
@@ -10025,8 +10108,11 @@ struct AVPlayerMultiviewTile: View {
             // closing the watchdog waits ("media stream advancing") up to
             // its 60 s cap.
             mediaBytes: progressServer.map { s in { s.mediaBytesStreamed } }
-                ?? remuxer.map { mux in { [weak mux] in Int64(mux?.closedSegmentCount.get() ?? 0) } },
+                ?? remuxer.map { mux in { [weak mux] in Int64(mux?.closedSegmentCount.get() ?? 0) } }
+                ?? directMovieLoaded,
             onDead: { failOrFallback($0) })
+        // Already known to be stuck: do not wait as long for each restart.
+        if isVOD, vodDeadSpot.isRecovering { watchdog.waitingFuse = 2 }
         if let mux = remuxer {
             watchdog.audioOnlyExpected = { [weak mux] in
                 (mux?.isAudioOnlyProgram ?? false) || (mux?.isHEVCInTS ?? false)
