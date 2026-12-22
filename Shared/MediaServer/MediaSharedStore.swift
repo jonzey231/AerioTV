@@ -54,9 +54,10 @@ enum MediaSharedStore {
         return doc
     }
 
-    /// Records one part as changed here, now.
+    /// Records one part as changed here, now: after whatever is stored for it, so it is never lost.
     static func record(part: String, value: SharedSetup.Doc, _ defaults: UserDefaults = .standard) {
-        save(SharedSetup.with(current(defaults), part: part, value: value), defaults)
+        let doc = current(defaults)
+        save(SharedSetup.with(doc, part: part, value: SharedSetup.after(doc, part: part, value: value)), defaults)
     }
 
     /// A fingerprint of what would be sent, so a change here is seen as a change.

@@ -45,8 +45,11 @@ enum SeerrParser {
             default: return nil
             }
             guard let tmdb = media.int("tmdbId"), let status = request.int("status") else { return nil }
+            // The 4K copy of a title has its own status and download beside the usual one's.
+            let fourK = request.flag("is4k")
             return SeerrRequestItem(tmdbId: tmdb, isMovie: movie, status: status,
-                                    media: .of(media.int("status")), download: download(media, now: now),
+                                    media: .of(media.int(fourK ? "status4k" : "status")),
+                                    download: download(media, now: now, fourK: fourK),
                                     seasonsDone: seasonsDone(request))
         }
     }
@@ -73,7 +76,8 @@ enum SeerrParser {
         }
         // A request the server declined (3) leaves its seasons open to ask for again.
         var asked = Set<Int>()
-        for r in media?.objects("requests") ?? [] where r.int("status") != declined {
+        // A request for the 4K copy leaves the usual one open to ask for too.
+        for r in media?.objects("requests") ?? [] where r.int("status") != declined && !r.flag("is4k") {
             for s in r.objects("seasons") { if let n = s.int("seasonNumber") { asked.insert(n) } }
         }
         return show.objects("seasons").compactMap { season -> SeerrSeason? in
@@ -102,8 +106,8 @@ enum SeerrParser {
                           rating: o.str("voteAverage").flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil })
     }
 
-    private static func download(_ media: [String: Any]?, now: Date) -> SeerrDownload? {
-        let files = media?.objects("downloadStatus") ?? []
+    private static func download(_ media: [String: Any]?, now: Date, fourK: Bool = false) -> SeerrDownload? {
+        let files = media?.objects(fourK ? "downloadStatus4k" : "downloadStatus") ?? []
         let size = files.reduce(Int64(0)) { $0 + ($1.int64("size") ?? 0) }
         guard size > 0 else { return nil }
         // The last file to finish decides when the title is done. Unknown when any file says nothing.

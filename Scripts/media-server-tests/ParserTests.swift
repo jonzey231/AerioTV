@@ -33,13 +33,13 @@ func parserRobustnessTests() {
      {"name":"Serverish","provides":"servers","clientIdentifier":"f","accessToken":"t","connections":[{"uri":"https://f"}]},
      "a string", 12, null]
     """
-    let oddServers = PlexParser.servers(odd)
+    let oddServers = PlexParser.servers(odd) ?? []
     eq(oddServers.map(\.id), ["a", "7"], "servers: the ones with an id, a token and an address")
     eq(oddServers.first?.connections, [PlexConnection(uri: "https://a:32400", local: true, relay: true)], "servers: flags as text and numbers")
     eq(oddServers.first?.owned, true, "servers: owned as \"1\"")
     eq(oddServers.last?.name, "Server", "servers: a missing name")
-    check(PlexParser.servers("not json").isEmpty, "servers: not JSON")
-    check(PlexParser.servers("[]").isEmpty, "servers: none")
+    check(PlexParser.servers("not json") == nil, "servers: not JSON is no answer")
+    check(PlexParser.servers("[]")?.isEmpty == true, "servers: none")
 
     // MARK: Plex containers
     check(!PlexParser.serverHasPass(#"{"myPlexSubscription":true}"#), "pass: outside the container is not read")

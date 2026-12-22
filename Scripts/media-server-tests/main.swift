@@ -23,12 +23,13 @@ let serversBody = """
  {"name":"NoWay","provides":"server","clientIdentifier":"n","accessToken":"t3","connections":[]},
  {"name":"Shared","provides":"server,client","clientIdentifier":"s","owned":0,"accessToken":"t4","connections":[{"uri":"https://r","local":0,"relay":1}]}]
 """
-let servers = PlexParser.servers(serversBody)
+let servers = PlexParser.servers(serversBody) ?? []
 eq(servers.map(\.id), ["abc", "s"], "servers: only servers with a way in")
 eq(servers[0].owned, true, "owned")
 eq(servers[1].owned, false, "owned 0")
 eq(servers[1].connections[0].relay, true, "relay 1")
-check(PlexParser.servers("{}").isEmpty, "servers: wrong shape")
+check(PlexParser.servers("{}") == nil, "servers: a wrong shape is no answer, not no servers")
+eq(PlexParser.servers("[]")?.count, 0, "servers: none")
 
 check(PlexParser.serverHasPass(#"{"MediaContainer":{"myPlexSubscription":true}}"#), "server pass true")
 check(PlexParser.serverHasPass(#"{"MediaContainer":{"myPlexSubscription":"1"}}"#), "server pass 1")
@@ -793,6 +794,7 @@ await serverMixTests()
 print("Jellyfin and server mixes done, \(checks) checks")
 syncTests()
 logicTests()
+await reviewFixTests()
 print("\(ported) checks ported from Android, \(checks - ported) in the wider suite")
 
 print("\(checks) checks, \(failures) failures")

@@ -8,6 +8,15 @@ struct PlexEndpoints: Sendable {
     var discover = "https://discover.provider.plex.tv"
 }
 
+/// What plex.tv said about an account's servers.
+enum PlexServerList: Sendable, Equatable {
+    case servers([PlexServer])
+    /// plex.tv said no to the token.
+    case refused
+    /// No answer, or one that could not be read.
+    case unanswered
+}
+
 /// A connection that answered, and what the server says about itself.
 struct PlexLink: Sendable, Equatable {
     let connection: PlexConnection
@@ -52,26 +61,54 @@ struct PlexClient: Sendable {
 
     /// Nil when Plex could not be reached, so it is not shown as "you have no servers".
     func servers(token: String) async -> [PlexServer]? {
-        await ok("GET", "\(endpoints.resources)/api/v2/resources?includeHttps=1&includeRelay=1", token: token).map(PlexParser.servers)
+        if case .servers(let list) = await serverList(token: token) { return list }
+        return nil
     }
 
+    /// The servers, or whether plex.tv said no to the token (signed out elsewhere, revoked) or did not
+    /// answer: only the last is worth asking again.
+    func serverList(token: String) async -> PlexServerList {
+        guard let response = await send("GET", "\(endpoints.resources)/api/v2/resources?includeHttps=1&includeRelay=1", token: token) else {
+            return .unanswered
+        }
+        if response.status == 401 || response.status == 403 { return .refused }
+        guard (200...299).contains(response.status), let list = PlexParser.servers(response.body) else { return .unanswered }
+        return .servers(list)
+    }
+
+    /// How long a better-ranked address that has not answered yet is waited for once a worse one has.
+    static let connectGrace: UInt64 = 750_000_000
+    private static let graceOver = -1
+
     /// Tries every address at once and returns the best one that answered, or nil. Trying them
-    /// together keeps an unreachable home address from delaying the one that works.
+    /// together keeps an unreachable home address from delaying the one that works; once one has
+    /// answered, a better one is waited for a moment (`connectGrace`), not its whole timeout.
     func connect(_ server: PlexServer) async -> PlexLink? {
         let ordered = PlexAccess.preferred(server.connections)
         var answers = [Int: String?]()
+        var waiting = false, waited = false
         return await withTaskGroup(of: (Int, String?).self) { group in
             for (i, c) in ordered.enumerated() {
                 group.addTask { (i, await ok("GET", "\(c.uri)/", token: server.accessToken, timeout: Self.probeTimeout)) }
             }
             for await (i, body) in group {
-                answers[i] = .some(body)
-                // The best address wins; wait only for the ones ranked above any that answered.
+                if i == Self.graceOver { waited = true } else { answers[i] = .some(body) }
+                // The best address wins; wait only for the ones ranked above any that answered, and
+                // after the grace not even for those.
                 for rank in 0..<ordered.count {
-                    guard let seen = answers[rank] else { break }
+                    guard let seen = answers[rank] else {
+                        if waited { continue } else { break }
+                    }
                     if let body = seen {
                         group.cancelAll()
                         return PlexLink(connection: ordered[rank], serverHasPass: PlexParser.serverHasPass(body))
+                    }
+                }
+                if !waiting, answers.values.contains(where: { $0 != nil }) {
+                    waiting = true
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: Self.connectGrace)
+                        return (Self.graceOver, nil)
                     }
                 }
             }
@@ -175,12 +212,16 @@ struct PlexClient: Sendable {
     }
 
     private func ok(_ method: String, _ url: String, token: String?, extra: [String: String] = [:], timeout: TimeInterval = PlexClient.requestTimeout) async -> String? {
+        guard let response = await send(method, url, token: token, extra: extra, timeout: timeout) else { return nil }
+        return (200...299).contains(response.status) ? response.body : nil
+    }
+
+    private func send(_ method: String, _ url: String, token: String?, extra: [String: String] = [:], timeout: TimeInterval = PlexClient.requestTimeout) async -> MediaHTTPResponse? {
         var headers = ["Accept": "application/json", "X-Plex-Client-Identifier": clientId,
                        "X-Plex-Product": Self.product, "X-Plex-Platform": Self.platform]
         if let token { headers["X-Plex-Token"] = token }
         for (k, v) in extra { headers[k] = v }
-        guard let response = await transport.send(MediaHTTPRequest(method: method, url: url, headers: headers, timeout: timeout)) else { return nil }
-        return (200...299).contains(response.status) ? response.body : nil
+        return await transport.send(MediaHTTPRequest(method: method, url: url, headers: headers, timeout: timeout))
     }
 
     private func enc(_ value: String) -> String {

@@ -30,7 +30,7 @@ final class PlaylistTitleSources: ObservableObject {
         if copies.isEmpty { nextOf = [:] }
         let manager = m
         await withTaskGroup(of: (String, [ServerItem]).self) { group in
-            for show in copies { group.addTask { (show.ratingKey, await manager.episodes(of: show)) } }
+            for show in copies { group.addTask { (show.ratingKey, await manager.episodes(of: show) ?? []) } }
             for await (key, episodes) in group { nextOf[key] = PlexNextEpisode.pick(episodes) }
         }
         guard m.seerrConnected else {

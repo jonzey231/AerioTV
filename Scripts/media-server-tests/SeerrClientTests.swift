@@ -101,7 +101,7 @@ func seerrClientTests() async {
     let reqURL = fake.last?.url ?? ""
     eq(pathOf(reqURL), "/api/v1/request", "requests address")
     eq(queryOf(reqURL, "requestedBy"), "1", "only this user's requests")
-    eq(queryOf(reqURL, "take"), "30", "requests page size")
+    eq(queryOf(reqURL, "take"), "100", "requests page size: an older request still waited for is not lost")
     eq(queryOf(reqURL, "sort"), "added", "newest first")
     let meFails = fakeSeerr(meStatus: 401)
     check(await SeerrClient(transport: meFails, baseURL: seerrBase).myRequests(session: session) == nil, "requests: signed out")
@@ -149,11 +149,15 @@ func seerrClientTests() async {
     _ = await asker.request(tmdbId: 900206, isMovie: false, seasons: nil, session: session)
     eq(bodyObject(asks.last)?["seasons"] as? String, "all", "every season")
     let outcomes: [(Int, SeerrRequestResult)] = [(200, .sent), (201, .sent), (202, .alreadyRequested), (409, .alreadyRequested),
-                                                 (401, .signedOut), (403, .notAllowed), (400, .failed), (404, .failed), (500, .failed)]
+                                                 (401, .signedOut), (403, .signedOut), (400, .failed), (404, .failed), (500, .failed)]
     for (code, want) in outcomes {
         let c = SeerrClient(transport: FakeTransport { _ in res(code, "{}") }, baseURL: seerrBase)
         eq(await c.request(tmdbId: 1, isMovie: true, seasons: nil, session: session), want, "request answer \(code)")
     }
+    // A 403 from a session that still works is a refusal; one whose session has ended is a sign-out.
+    let refuses = FakeTransport { r in r.method == "POST" ? res(403, "{}") : res200(#"{"id":1}"#) }
+    eq(await SeerrClient(transport: refuses, baseURL: seerrBase).request(tmdbId: 1, isMovie: true, seasons: nil, session: session),
+       .notAllowed, "request: 403 while still signed in is not allowed")
     eq(await SeerrClient(transport: FakeTransport { _ in nil }, baseURL: seerrBase).request(tmdbId: 1, isMovie: true, seasons: nil, session: session),
        .failed, "request: unreachable")
 

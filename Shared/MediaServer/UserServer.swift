@@ -49,19 +49,11 @@ enum ServerPlayback {
         return cannotPlayHere ? .useTranscode : nil
     }
 
-    /// Whether an address is on the home network. Read from the address alone: a name other than
-    /// "localhost" or one ending ".local" is taken as away from home, and nothing is looked up.
+    /// Whether an address is on the home network. Read from the address alone (`LocalHost`), and
+    /// nothing is looked up.
     static func route(_ address: String) -> ServerRoute {
-        guard let host = ServerAddress.host(address) else { return .remote }
-        if host == "localhost" || host.hasSuffix(".local") { return .local }
-        if host.contains(":") {
-            guard let first = UInt16(host.prefix { $0 != ":" }, radix: 16) else { return host == "::1" ? .local : .remote }
-            return first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80 ? .local : .remote
-        }
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
-        guard parts.count == 4, let a = parts[0], let b = parts[1], parts[2] != nil, parts[3] != nil else { return .remote }
-        let home = a == 10 || a == 127 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254)
-        return home ? .local : .remote
+        guard let host = ServerAddress.host(address), !host.isEmpty else { return .remote }
+        return LocalHost.isLocal(host) ? .local : .remote
     }
 }
 
@@ -71,8 +63,10 @@ extension ServerAddress {
     static let defaultPort = 8096
 
     /// "192.168.1.20" to "http://192.168.1.20:8096": no scheme means http, and no port then means
-    /// 8096. `root` is what the server's API adds to its address ("/emby"), which someone may have
-    /// typed too. Nil for something that is not an address.
+    /// 8096. An address on the internet typed without a scheme is https instead, with no port added,
+    /// so a password is never sent readable over the internet unless http:// was typed. `root` is
+    /// what the server's API adds to its address ("/emby"), which someone may have typed too. Nil for
+    /// something that is not an address.
     static func normalize(_ typed: String, root: String = "") -> String? {
         var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         func dropSlashes() { while text.hasSuffix("/") { text.removeLast() } }
@@ -81,9 +75,11 @@ extension ServerAddress {
         dropSlashes()
         guard !text.isEmpty, !text.hasSuffix(":"), !text.contains(where: \.isWhitespace) else { return nil }
         let bare = !text.contains("://")
-        guard let c = URLComponents(string: bare ? "http://" + text : text), let scheme = c.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", let host = c.host, !host.isEmpty else { return nil }
-        let port = c.port ?? (bare ? defaultPort : nil)
+        guard let c = URLComponents(string: bare ? "http://" + text : text), let host = c.host, !host.isEmpty else { return nil }
+        let away = bare && !LocalHost.isLocal(host)
+        let scheme = away ? "https" : (c.scheme?.lowercased() ?? "")
+        guard scheme == "http" || scheme == "https" else { return nil }
+        let port = c.port ?? (bare && !away ? defaultPort : nil)
         let shown = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         return "\(scheme)://\(shown)" + (port.map { ":\($0)" } ?? "") + c.percentEncodedPath
     }

@@ -196,15 +196,17 @@ enum ServerLibraryReader {
         await known(libraries)
         var movies: [ServerItem] = []
         var shows: [ServerItem] = []
+        // A title added or removed while the pages are read shifts the rest by one: one may come twice.
+        var seen = Set<String>()
         var complete = true
         for library in chosen(libraries, server) {
             var start = 0
             while true {
                 guard let page = await server.libraryPage(library.key, start: start, size: pageSize) else { complete = false; break }
                 if library.type == .movie {
-                    movies += page.items.filter { $0.type == .movie }
+                    movies += page.items.filter { $0.type == .movie && seen.insert($0.ratingKey).inserted }
                 } else {
-                    shows += page.items.filter { $0.type == .show }
+                    shows += page.items.filter { $0.type == .show && seen.insert($0.ratingKey).inserted }
                 }
                 start += pageSize
                 if start >= page.totalSize || page.items.isEmpty { break }

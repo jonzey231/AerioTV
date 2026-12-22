@@ -19,8 +19,9 @@ enum PlexParser {
     }
 
     /// Only entries that provide a server and have a way to reach it.
-    static func servers(_ body: String) -> [PlexServer] {
-        guard let list = parse(body) as? [Any] else { return [] }
+    /// Nil for a body that is not Plex's list, which must not read as "no servers".
+    static func servers(_ body: String) -> [PlexServer]? {
+        guard let list = parse(body) as? [Any] else { return nil }
         return list.compactMap { el -> PlexServer? in
             guard let o = el as? [String: Any] else { return nil }
             guard (o.str("provides") ?? "").split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "server" }) else { return nil }

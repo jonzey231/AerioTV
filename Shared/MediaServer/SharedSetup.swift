@@ -109,6 +109,11 @@ enum SharedSetup {
         remoteAt > localAt || (!signedInHere && localAt == 0)
     }
 
+    /// What a device sends for a sign-in whose secret it cannot read: a sign-out only when it is
+    /// signed out. One still signed in whose Keychain is locked (the app woke in the background)
+    /// sends nothing, or every other device would be signed out.
+    static func signOutPart(at: Int64, signedIn: Bool) -> Doc? { !signedIn && at > 0 ? removedEntry(changedAt: at) : nil }
+
     static func changedAt(_ part: Doc) -> Int64 { stamp(part) }
     static func isSignOut(_ part: Doc) -> Bool { part[removedKey] as? Bool == true }
     static func flagEntry(_ on: Bool, changedAt: Int64) -> Doc { ["on": on, changed: changedAt] }
@@ -152,6 +157,20 @@ enum SharedSetup {
     static func removedEntry(changedAt: Int64) -> Doc { [removedKey: true, changed: changedAt] }
 
     static func with(_ doc: Doc, part: String, value: Doc) -> Doc { merge(doc, [part: value]) }
+
+    /// `value` as a change made here after what `doc` holds for the part: a change in the same
+    /// second, or behind a device whose clock runs ahead, would otherwise lose the merge and be undone.
+    static func after(_ doc: Doc, part: String, value: Doc) -> Doc {
+        guard let before = doc[part] as? Doc else { return value }
+        if samePart(before, value) || stamp(value) > stamp(before) { return value }
+        var later = value
+        later[changed] = stamp(before) + 1
+        return later
+    }
+
+    /// The time to stamp a change made here: now, or just after the last change when that one came
+    /// from a clock that runs ahead, so this change still wins.
+    static func stamp(after before: Int64, now: Int64) -> Int64 { before > now ? before + 1 : now }
 
     /// The newer change of each part. The order of the two documents does not matter.
     static func merge(_ a: Doc, _ b: Doc) -> Doc {

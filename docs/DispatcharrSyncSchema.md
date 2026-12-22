@@ -735,7 +735,12 @@ Row: `[userId:int, username:string, displayName:string(max 40 B), pinType:"none"
 - A disconnect is written as `{"removed":true,"changedAt":N}` and stays, so an older copy cannot
   bring the server back. A client that receives it signs out of that server.
 - Merge: part by part, the later `changedAt` wins. This replaces section 6.1 for this category. A
-  writer keeps the parts and fields it does not know.
+  writer keeps the parts and fields it does not know. A change made on a device is stamped after
+  the part it replaces (that `changedAt` + 1 when the device's clock is behind it, or the change
+  falls in the same second), so it is never lost to a device whose clock runs ahead.
+- A part that cannot be applied because its server or plex.tv did not answer is kept and applied
+  again when the app comes back to the foreground or the category is next pulled, even when the
+  copy is not newer; the device does not mark the pull as done until then.
 - Written and read by the BASE (signed-in) profile's session only. A device with nothing set up
   never creates the category, and receiving it causes no call to a media server before a sign-in.
 - Google Drive (Android): the same object is `data` in its own file, `media_servers.v1.json`, which
@@ -767,7 +772,9 @@ Row: `[userId:int, username:string, displayName:string(max 40 B), pinType:"none"
   device use the request server without asking for the password; when it ends, that device
   asks.
 - A sign-out is `{"removed":true,"changedAt":N}`. The later `changedAt` wins; taking a sign-in makes
-  no call to any server.
+  no call to any server. A sign-in that is set up but cannot be read at that moment (a locked
+  Keychain) is left out of the copy, never written as a sign-out, and is not copied to other
+  profiles.
 
 - Apple: the default profile's sign-ins also go to iCloud Keychain, each as an item of its own
   (`mediaServer.iCloudEmbySignIn.v1`, `mediaServer.iCloudJellyfinSignIn.v1`), only while credential sync is on. A saved copy holds only the

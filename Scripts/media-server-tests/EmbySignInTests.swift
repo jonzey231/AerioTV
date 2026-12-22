@@ -226,7 +226,26 @@ import Foundation
     eq(p.list.items.map(\.discoverKey), ["emby-a:2", "emby-b:9"], "a title taken off goes at once")
     a.setSilent(true)
     await p.list.set(["emby-a:2"], on: false)
-    eq(p.list.items.map(\.discoverKey), ["emby-a:2", "emby-b:9"], "but not when the server did not take it")
+    eq(p.list.items.map(\.discoverKey), ["emby-b:9"], "also when the server did not take it")
+    await p.list.refresh()
+    eq(p.list.items.map(\.discoverKey), ["emby-b:9"], "and it does not come back before the server is told")
+    a.setSilent(false)
+    a.clearCalls()
+    await p.list.refresh()
+    eq(a.calls.first, "favorite 2 false", "the change is sent again before the next read")
+    a.clearCalls()
+    p.clock += ServerWatchlist.staleAfter
+    await p.list.refresh()
+    check(!a.calls.contains { $0.hasPrefix("favorite ") }, "and once taken, not again")
+    // A title the server never takes is given up after a few tries.
+    a.setSilent(true)
+    await p.list.set(["emby-a:1"], on: true)
+    for _ in 0..<ServerWatchlist.maxTries { await p.list.refresh() }
+    a.setSilent(false)
+    a.clearCalls()
+    p.clock += ServerWatchlist.staleAfter
+    await p.list.refresh()
+    check(!a.calls.contains { $0.hasPrefix("favorite ") }, "given up after \(ServerWatchlist.maxTries) tries")
     p.list.reset()
     check(p.list.items.isEmpty && p.told.last == [] && !p.list.known, "another account starts empty")
 

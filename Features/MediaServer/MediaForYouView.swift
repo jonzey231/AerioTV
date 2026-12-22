@@ -120,6 +120,8 @@ struct MediaForYouRows: View {
     @State private var detail: ServerItem?
     @State private var playing: PlexPlayTarget?
     @State private var arrivals: [(item: ServerItem, label: String)] = []
+    /// The profile switch `arrivals` were read for: another profile's are never shown.
+    @State private var arrivalsFor = -1
     @State private var suggestions: [SeerrTitle] = []
 
     private var movies: Bool { kind == .movies }
@@ -200,7 +202,12 @@ struct MediaForYouRows: View {
         if force { await m.reloadLibrary() } else { await m.loadLibraryIfNeeded() }
         await m.refreshDiscover()
         await m.refreshRequests(force: force)
-        arrivals = await m.newArrivals(movies: movies)
+        // Nothing answered: the row stays as it was, unless it was another profile's.
+        let found = await m.newArrivals(movies: movies, force: force)
+        if found != nil || arrivalsFor != m.profileSwitches {
+            arrivals = found ?? []
+            arrivalsFor = m.profileSwitches
+        }
         suggestions = playlist == nil ? await m.suggestions(movies: movies) : []
         let shown = (movies ? m.discoverMovies : m.discoverShows).flatMap(\.items) + suggestions
             + requests.filter { $0.title.isMovie == movies }.map(seerrTitle)

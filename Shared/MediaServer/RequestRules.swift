@@ -60,7 +60,10 @@ enum RequestRules {
     /// Folds the latest `requests` into `board`. Only a title this device saw waiting is announced,
     /// so signing in does not announce everything that ever arrived. An arrived title stays until it
     /// is dismissed or played; `playedAtMs` is when the media server last saw each one watched.
-    static func update(board: ReadyBoard, requests: [OpenRequest], playedAtMs: [String: Int64], nowMs: Int64) -> Update {
+    /// `unread`: requests whose name could not be read this time. One that was waited for still is,
+    /// or its arrival would never be announced.
+    static func update(board: ReadyBoard, requests: [OpenRequest], playedAtMs: [String: Int64], nowMs: Int64,
+                       unread: Set<String> = []) -> Update {
         // One title can have several requests (seasons); it has arrived when none is still waiting.
         var byKey: [String: [OpenRequest]] = [:]
         var order: [String] = []
@@ -68,7 +71,7 @@ enum RequestRules {
             if byKey[r.title.key] == nil { order.append(r.title.key) }
             byKey[r.title.key, default: []].append(r)
         }
-        let waiting = Set(order.filter { k in byKey[k]!.contains { isWaiting($0.state) } })
+        let waiting = Set(order.filter { k in byKey[k]!.contains { isWaiting($0.state) } }).union(board.waiting.intersection(unread))
         let arrivedKeys = order.filter { k in !waiting.contains(k) && byKey[k]!.contains { $0.state == .ready } }
         let dismissed = board.dismissed.filter { !waiting.contains($0) }
         let dismissedSet = Set(dismissed)
@@ -93,6 +96,14 @@ enum RequestRules {
         return requests.filter { $0.state != .ready }
             .filter { !(isClearable($0.state) && dismissed.contains($0.title.key)) }
             .filter { seen.insert($0.title.key).inserted }
+    }
+
+    /// What the request rows show: the requests still open, then the arrived titles not yet played
+    /// or dismissed, which "Ready to Watch" lists.
+    static func shown(_ requests: [OpenRequest], board: ReadyBoard) -> [OpenRequest] {
+        let dismissed = Set(board.dismissed)
+        return visibleOpen(requests, dismissed: dismissed)
+            + board.ready.filter { !dismissed.contains($0.key) }.map { OpenRequest(title: $0, state: .ready) }
     }
 
     /// A request that ended without arriving, which the person can clear.

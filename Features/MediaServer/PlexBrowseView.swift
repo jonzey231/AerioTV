@@ -161,6 +161,8 @@ struct PlexDetailView: View {
     @State private var playing: PlexPlayTarget?
     @State private var seerrDetail: SeerrDetail?
     @State private var requestNote: String?
+    /// The show's server did not answer for its episodes: said so, with Retry, rather than none shown.
+    @State private var episodesFailed = false
     @FocusState private var firstFocused: Bool
 
     private var isShow: Bool { item.type == .show }
@@ -277,6 +279,7 @@ struct PlexDetailView: View {
                         Text(requestNote).scaledFont(.footnote).foregroundColor(Color.contrastText(.textSecondary))
                     }
                     if isShow && !episodes.isEmpty { episodeList }
+                    if isShow && episodes.isEmpty && episodesFailed { episodesRetry }
                 }
                 .padding(.horizontal, msEdge)
             }
@@ -294,7 +297,26 @@ struct PlexDetailView: View {
             firstFocused = true
         }
         .task(id: VODStore.shared.catalogRevision) { playlistCopy = await playlist?.copy(of: item) }
-        .fullScreenCover(item: $playing) { PlexPlayerView(target: $0) }
+        // What was watched moves the next episode and the progress: read again once the server has it.
+        .fullScreenCover(item: $playing, onDismiss: {
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                await refreshAfterPlay()
+            }
+        }) { PlexPlayerView(target: $0) }
+    }
+
+    private var episodesRetry: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("\(ServerRef.label(of: item.ratingKey)) did not answer, so the episodes could not be shown.")
+                .scaledFont(.callout).foregroundColor(Color.contrastText(.textSecondary))
+            Button("Retry") {
+                Task {
+                    m.retryServer(of: item.ratingKey)
+                    await loadEpisodes()
+                }
+            }
+        }
     }
 
     private var episodeList: some View {
@@ -323,10 +345,7 @@ struct PlexDetailView: View {
     private func load() async {
         async let others: Void = loadOtherEpisodes()
         await loadFull()
-        if isShow {
-            let show = item
-            episodesOf[show.ratingKey] = await m.episodes(of: show)
-        }
+        await loadEpisodes()
         if autoPlay, !autoPlayed, let n = next {
             autoPlayed = true
             playing = PlexPlayTarget(item: n.item, startMs: n.item.viewOffsetMs)
@@ -335,6 +354,22 @@ struct PlexDetailView: View {
             seerrDetail = await m.detail(tmdbId: id, isMovie: !isShow)
         }
         await others
+    }
+
+    private func loadEpisodes() async {
+        guard isShow else { return }
+        let show = item
+        let found = await m.episodes(of: show)
+        // Another server's copy may have been picked while this one answered.
+        guard item.ratingKey == show.ratingKey else { return }
+        if let found { episodesOf[show.ratingKey] = found }
+        episodesFailed = found == nil
+    }
+
+    private func refreshAfterPlay() async {
+        await loadFull()
+        await loadEpisodes()
+        await loadOtherEpisodes()
     }
 
     private func loadFull() async {
@@ -350,9 +385,10 @@ struct PlexDetailView: View {
         guard isShow else { return }
         let manager = m
         let shows = copies.filter { $0.ratingKey != item.ratingKey }
-        await withTaskGroup(of: (String, [ServerItem]).self) { group in
+        await withTaskGroup(of: (String, [ServerItem]?).self) { group in
             for show in shows { group.addTask { (show.ratingKey, await manager.episodes(of: show)) } }
-            for await (key, found) in group { episodesOf[key] = found }
+            // A server that did not answer keeps what it showed.
+            for await (key, found) in group { if let found { episodesOf[key] = found } }
         }
     }
 

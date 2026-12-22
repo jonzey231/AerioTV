@@ -8,6 +8,9 @@ struct SeerrConnector: Sendable {
         case connected(session: String, with: ServerKind)
         /// `needs` is the server whose password to ask for, when the request server uses that one.
         case failed(String, needs: ServerKind?)
+
+        /// The request server did not answer at all, as against saying no: worth trying again later.
+        var unanswered: Bool { self == .failed(SeerrConnector.words(.unreachable, .plex), needs: nil) }
     }
 
     let transport: MediaTransport

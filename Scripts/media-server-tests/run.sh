@@ -78,6 +78,7 @@ TESTS=(
     SharedFixtureTests.swift
     SyncTests.swift
     LogicTests.swift
+    ReviewFixTests.swift
 )
 
 # Titles only the media server has never reach a sync row: every sync path takes ServerOnlyMarks.

@@ -1469,6 +1469,8 @@ final class DispatcharrSyncManager: ObservableObject {
             if !s.discarded { state.setObject(k("raw", s, key), raw) }
             debugLog("[DSYNC] pull \(key.suffix) bytes=\(bytes) not newer")
             if key == .progress { await retryHeldProgress(s, env) }
+            // A server that did not answer held up part of the setup already taken in.
+            if key == .mediaServers && isBase(s) { await MediaServerManager.shared.retryUnapplied() }
             if await healIfLocalDiffers(s, key, env) == .notReady { return }
         }
         // After an apply or a not-newer pull (Android runs it at the same point).
@@ -2239,7 +2241,10 @@ final class DispatcharrSyncManager: ObservableObject {
             // sign-in can move the other media server category too, which is not a change either.
             s.suppressUntil[key] = Self.nowMs() + DsyncTiming.SUPPRESS_MS
             s.suppressUntil[.mediaServerAccounts] = Self.nowMs() + DsyncTiming.SUPPRESS_MS
-            if await MediaServerManager.shared.receiveSync(DsyncLocal.mediaDoc(d), isBase: isBase(s)) {
+            let received = await MediaServerManager.shared.receiveSync(DsyncLocal.mediaDoc(d), isBase: isBase(s))
+            // plex.tv did not answer about the account: not counted as read, so the next pull tries again.
+            if received.tryAgain { return .notReady }
+            if received.sendBack {
                 setDirty(s, key, true)
                 schedule(s, key, 0)
             }

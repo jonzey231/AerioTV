@@ -50,7 +50,7 @@ class ServerSignInModel: ObservableObject {
         run { [self] in
             let found = await client().server(at: typed)
             guard !Task.isCancelled else { return }
-            guard let server = found else { return fail(ServerSignInCopy.noServer(kind)) }
+            guard let server = found else { return fail(ServerSignInCopy.noServer(kind, typed: typed)) }
             await reached(server)
         }
     }
@@ -142,7 +142,13 @@ enum ServerSignInCopy {
     static func signIn(_ kind: ServerKind) -> String { "Sign In to \(kind.label)" }
     static let enterAddress = "Enter Server Address"
     static let enterName = "Enter a user name."
-    static func noServer(_ kind: ServerKind) -> String { "No \(kind.label) server answered at that address. Check it and try again." }
+    /// An internet address typed without http:// or https:// is tried with https only, so the
+    /// password never goes out readable: say how to reach a server that has only http.
+    static func noServer(_ kind: ServerKind, typed: String = "") -> String {
+        let triedHTTPS = !typed.contains("://") && (ServerAddress.normalize(typed)?.hasPrefix("https://") ?? false)
+        return "No \(kind.label) server answered at that address. "
+            + (triedHTTPS ? "It was tried with https; if the server uses plain http, type http:// in front of it." : "Check it and try again.")
+    }
     static func refused(_ kind: ServerKind) -> String { "\(kind.label) did not accept that name and password. Check them and try again." }
     static func unreachable(_ server: String) -> String { "Could not reach \(server). Check that it is on, then try again." }
     static func user(_ user: ServerUser) -> String { user.hasPassword ? "Password needed" : "No password" }

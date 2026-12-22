@@ -24,7 +24,8 @@ enum SeerrRequestResult: Sendable, Equatable { case sent, alreadyRequested, notA
 struct SeerrClient: Sendable {
     private static let timeout: TimeInterval = 15
     private static let reachTimeout: TimeInterval = 2.5
-    private static let requestCount = 30
+    /// A person's requests, newest first. Enough that an older one still waited for is not lost.
+    static let requestCount = 100
 
     let transport: MediaTransport
     let baseURL: String
@@ -50,8 +51,14 @@ struct SeerrClient: Sendable {
         guard let response = await send("POST", path, session: nil, body: body) else { return .unreachable }
         let session = Self.sessionCookie(response.setCookie)
         if (200...299).contains(response.status), let session { return .ok(session: session) }
-        if response.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") || response.body.contains("error code: 1010") { return .blocked }
+        if Self.isProtectionPage(response.body) { return .blocked }
         return .refused
+    }
+
+    /// A protection page (Cloudflare and the like) in front of the server answered, not the server:
+    /// it says nothing about the sign-in.
+    static func isProtectionPage(_ body: String) -> Bool {
+        body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") || body.contains("error code: 1010")
     }
 
     /// The `connect.sid=...` pair from a `Set-Cookie` header, without its attributes.
@@ -127,8 +134,10 @@ struct SeerrClient: Sendable {
     }
 
     func signedOut(session: String) async -> Bool {
-        let status = await send("GET", "/auth/me", session: session)?.status
-        return status == 401 || status == 403
+        guard let response = await send("GET", "/auth/me", session: session) else { return false }
+        // A protection page answers 403 too; the session may well still be good.
+        if response.status == 403 && Self.isProtectionPage(response.body) { return false }
+        return response.status == 401 || response.status == 403
     }
 
     /// `seasons` is for shows only; nil asks for every season.
@@ -144,7 +153,8 @@ struct SeerrClient: Sendable {
         // 202: nothing left to request.
         case 202, 409: return .alreadyRequested
         case 401: return .signedOut
-        case 403: return .notAllowed
+        // Some versions say 403 for a session that has ended too.
+        case 403: return await signedOut(session: session) ? .signedOut : .notAllowed
         default: return .failed
         }
     }
