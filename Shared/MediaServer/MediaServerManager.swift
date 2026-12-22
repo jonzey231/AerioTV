@@ -29,6 +29,10 @@ final class MediaServerManager: ObservableObject {
     @Published private(set) var link: PlexLink?
     /// Every server's titles, one entry each. The two lists below are what it shows.
     private(set) var library = MultiServerLibrary()
+    /// Moves on whenever what the library holds changes, so a title not found in it is looked for again.
+    private(set) var libraryTurn = 0
+    /// The tags of the servers with no titles here because they did not answer.
+    @Published private(set) var silentServers: [String] = []
     @Published private(set) var plexMovies: [ServerItem] = [] { didSet { movieCopyIndex = nil } }
     @Published private(set) var plexShows: [ServerItem] = [] { didSet { showCopyIndex = nil } }
     /// How many servers' titles are here once there are several, else 0. Another server's copies of
@@ -100,7 +104,8 @@ final class MediaServerManager: ObservableObject {
         session: { [weak self] tag in await self?.session(tag: tag) },
         serverIds: { [weak self] in self?.reportIds ?? [:] },
         nowMs: { Int64(Date().timeIntervalSince1970 * 1000) },
-        save: { [weak self] in self?.savePending($0) }))
+        save: { [weak self] in self?.savePending($0) },
+        amend: { [weak self] owner, change in self?.amendPending(of: owner, change) }))
     /// The token and address of each server with its own users, once read from the Keychain.
     private var secrets: [ServerKind: (token: String, address: String)] = [:]
     /// The ones that have answered at their address and are the server signed in to.
@@ -171,6 +176,7 @@ final class MediaServerManager: ObservableObject {
         let next = MediaScope.suffix(perProfile: perProfile, token: activeProfileToken)
         guard next != scope else { return }
         cancelPlexSignIn()
+        MediaPlaylistWatch.shared.accountLeaves()
         scope = next
         keptServerToken = nil
         loadStored()
@@ -184,6 +190,8 @@ final class MediaServerManager: ObservableObject {
         serversToPick = []
         for tag in Set(serverLibraries.keys).union(setUpTags) { serverTurns[tag, default: 0] += 1 }
         library = MultiServerLibrary()
+        libraryTurn += 1
+        silentServers = []
         onDeck = [:]
         recents = [:]
         continueEntries = []
@@ -235,7 +243,7 @@ final class MediaServerManager: ObservableObject {
         let saved = defaults.data(forKey: scoped(Self.hiddenKey)).flatMap { try? JSONDecoder().decode(HiddenState.self, from: $0) }
         hidden = saved?.hidden ?? [:]
         hiddenOrder = saved?.order ?? []
-        watch.reset(pending: PendingReports.decode(defaults.string(forKey: scoped(Self.pendingKey))))
+        watch.reset(pending: PendingReports.decode(defaults.string(forKey: scoped(Self.pendingKey))), owner: scope)
         readyBoard = defaults.data(forKey: scoped(Self.boardKey))
             .flatMap { try? JSONDecoder().decode(ReadyBoard.self, from: $0) } ?? ReadyBoard()
         dismissedKeys = Set(readyBoard.dismissed)
@@ -456,6 +464,12 @@ final class MediaServerManager: ObservableObject {
         if let data = try? JSONEncoder().encode(HiddenState(hidden: hidden, order: hiddenOrder)) { defaults.set(data, forKey: scoped(Self.hiddenKey)) }
     }
     private func savePending(_ list: [PendingReports.Report]) { defaults.set(PendingReports.encode(list), forKey: scoped(Self.pendingKey)) }
+    /// Changes the reports held for a profile that is not the one in use now.
+    private func amendPending(of owner: String, _ change: ([PendingReports.Report]) -> [PendingReports.Report]) {
+        let held = PendingReports.decode(defaults.string(forKey: Self.pendingKey + owner))
+        let left = change(held)
+        if left != held { defaults.set(PendingReports.encode(left), forKey: Self.pendingKey + owner) }
+    }
     /// The board as it stands. A title dismissed once and asked for again is no longer dismissed
     /// (RequestRules.update), so its arrival is announced; dismissing writes the board itself.
     private func saveBoard() {
@@ -750,6 +764,8 @@ final class MediaServerManager: ObservableObject {
     private func forgetTitles(of tag: String) {
         serverTurns[tag, default: 0] += 1
         library.keepOnly(Set(library.servers.map(\.tag)).subtracting([tag]))
+        libraryTurn += 1
+        if silentServers.contains(tag) { silentServers.removeAll { $0 == tag } }
         onDeck[tag] = nil
         recents[tag] = nil
         serverLibraries[tag] = nil
@@ -845,11 +861,37 @@ final class MediaServerManager: ObservableObject {
     }
 
     private var libraryReadAt = Date.distantPast
+    private var silentAskedAt = Date.distantPast
 
     /// Read the libraries again when the last answer is a minute old.
     func reloadLibraryIfStale() async {
-        guard Date().timeIntervalSince(libraryReadAt) >= 60, mayWorkInBackground else { return }
+        guard Date().timeIntervalSince(libraryReadAt) >= 60, mayWorkInBackground else {
+            await askSilentServers()
+            return
+        }
         await reloadLibrary()
+    }
+
+    /// Asks the servers that did not answer once more, sooner than the rest are read again.
+    func askSilentServers() async {
+        guard !silentServers.isEmpty, mayWorkInBackground,
+              Date().timeIntervalSince(silentAskedAt) >= AwayMemory.retrySeconds else { return }
+        let silent = Set(silentServers)
+        await ServerLibraryReader.toTheEnd { await self.readLibrary(changed: false, only: silent) }
+    }
+
+    /// A person pressed Retry in the library: the servers that did not answer are asked again at once.
+    func retrySilentServers() async {
+        for tag in silentServers { retryServer(of: ServerRef.global(tag: tag, "")) }
+        await reloadLibrary(changed: true)
+    }
+
+    /// `asked` were just asked. One signed in to meanwhile has not had its turn yet.
+    private func noteSilentServers(asked: [String]) {
+        let silent = setUpTags.filter { tag in
+            !library.servers.contains { $0.tag == tag } && (asked.contains(tag) || silentServers.contains(tag))
+        }
+        if silentServers != silent { silentServers = silent }
     }
 
     /// Reads every server's libraries, all at once. A server that does not answer keeps the titles
@@ -863,11 +905,14 @@ final class MediaServerManager: ObservableObject {
         await ServerLibraryReader.toTheEnd { await self.readLibrary(changed: changed) }
     }
 
-    private func readLibrary(changed: Bool) async {
+    /// `only` asks just those servers, and leaves the time of the last whole read alone.
+    private func readLibrary(changed: Bool, only: Set<String>? = nil) async {
         guard serverConnected else { return }
         guard !libraryLoading else { readAgain = readAgain || changed; return }
         let profile = scope
-        libraryReadAt = Date()
+        let asked = setUpTags.filter { only?.contains($0) ?? true }
+        if only == nil { libraryReadAt = Date() }
+        silentAskedAt = Date()
         libraryLoading = true
         defer {
             libraryLoading = false
@@ -882,7 +927,7 @@ final class MediaServerManager: ObservableObject {
             return self.scope == profile && self.serverTurns[tag] == turns[tag]
         }
         var answered = false
-        await ServerLibraryReader.each(setUpTags, session: { [weak self] in await self?.session(tag: $0) }) { server in
+        await ServerLibraryReader.each(asked, session: { [weak self] in await self?.session(tag: $0) }) { server in
             await ServerLibraryReader.read(server) { [weak self] libraries in
                 await self?.noteLibraries(libraries, of: server.tag, profile: profile)
             }
@@ -890,13 +935,17 @@ final class MediaServerManager: ObservableObject {
             // The profile or the server changed while it answered: this list is the other one's.
             guard current(tag), !rows.saysNothing else { return }
             answered = true
-            if self.library.take(rows) { self.publishLibrary() }
+            if self.library.take(rows) {
+                self.libraryTurn += 1
+                self.publishLibrary()
+            }
         }
         // One without this server must never show it. Read again for the profile in use now.
         guard scope == profile else {
             Task { await self.loadLibraryIfNeeded() }
             return
         }
+        noteSilentServers(asked: asked.filter(current))
         guard answered else { return }
         libraryLoaded = true
         indexForRequests()
@@ -994,10 +1043,18 @@ final class MediaServerManager: ObservableObject {
     func session(for key: String) async -> TaggedSession? { await session(tag: ServerRef.tag(of: key)) }
 
     func session(tag: String) async -> TaggedSession? {
-        if let kind = userKind(tag) { return await reach(kind) ? currentSession(tag: tag) : nil }
-        guard tag == ServerRef.plexTag, await ensureLink() != nil else { return nil }
+        let profile = scope
+        if let kind = userKind(tag) {
+            // Another profile may be in use by the time it answers, with its own account.
+            guard await reach(kind), scope == profile else { return nil }
+            return currentSession(tag: tag)
+        }
+        guard tag == ServerRef.plexTag, await ensureLink() != nil, scope == profile else { return nil }
         return currentSession(tag: tag)
     }
+
+    /// The server stops converting the title, when it was: another stream takes its place, or none does.
+    func endTranscode(_ ratingKey: String) async { await currentSession(for: ratingKey)?.endTranscode(ratingKey) }
 
     /// The address and headers to play one title, or nil when its server cannot be reached.
     func playbackSource(for item: ServerItem, transcode: Bool, sessionId: String, maxKbps: Int = 20_000) async -> (url: URL, headers: [String: String])? {

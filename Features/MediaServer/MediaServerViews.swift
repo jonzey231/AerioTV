@@ -21,11 +21,20 @@ let msRowPosterWidth: CGFloat = 220
 let msRowPosterWidth: CGFloat = 110
 #endif
 
+/// Refuses a redirect: the sign-in would go along to wherever it points (as `URLSessionMediaTransport`).
+private final class MSNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 /// Fetches a poster off the main actor. Plex posters need the sign-in header; TMDB posters need none.
+/// One asked for with a sign-in is not followed anywhere else.
 func msFetchImageData(url: URL, headers: [String: String]) async -> Data? {
     var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
     for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
-    guard let (data, response) = try? await URLSession.shared.data(for: request),
+    guard let (data, response) = try? await URLSession.shared.data(for: request, delegate: headers.isEmpty ? nil : MSNoRedirect()),
           let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
     return data
 }

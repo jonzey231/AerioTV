@@ -137,13 +137,18 @@ Do not add to these.
   (`retryServer(of:)`, `reconnect(_:)`).
 - Plex: `ensureLink()` tries the stored addresses, then asks plex.tv for new ones. One search is
   shared by everyone waiting.
-- No answer clears nothing on screen, and a failed screen should offer Retry. The library screens do
-  not yet (Known limits).
+- No answer clears nothing on screen, and a failed screen offers Retry. The library screens name the
+  servers that did not answer (`silentServers`, `MediaServerCopy.noAnswer`) above what the others gave, and
+  ask those again while they are open (`askSilentServers()`).
 - After every `await`, check that the answer still belongs here. In the manager: take
   `let profile = scope` before, and compare after; for one server's answer also compare
   `serverTurns`, which moves when that server is signed out of, replaced, or the profile changes.
   A view compares `profileSwitches` or the item it asked for.
 - `rescope()` runs on a profile switch. New in-memory data about an account must be cleared there.
+  `MediaPlaylistWatch.accountLeaves()` first files the stops it was waiting with under the old
+  account, which gets them when its profile is back.
+- A report belongs to the account in use when it was made (`From` in `ServerWatch`). If the profile changes
+  before it is sent, a stop or a mark is held for the old account and "playing" is dropped.
 - A locked Keychain reads as no secret. It is not a sign-out: never delete or overwrite because a
   secret could not be read (`applyToAllProfiles`, `SharedSetup.signOutPart`).
 - Emby and Jellyfin are not told of a sign-out: other profiles and devices may hold a copy of the
@@ -156,8 +161,9 @@ Do not add to these.
 - `reloadLibrary(changed:)` reads 200 titles a page and always finishes, also when the page that asked
   goes away (`ServerLibraryReader.toTheEnd`). `reloadLibraryIfStale()` reads again after a minute and
   never while something plays (`mayWorkInBackground`).
-- `libraryLoaded` means at least one server answered, not all of them. Do not read it as "nothing is
-  missing".
+- `libraryLoaded` means at least one server answered, not all of them: `silentServers` holds the rest. Do
+  not read it as "nothing is missing". `libraryTurn` moves when what was read changes, and what was found on no server is
+  only believed until then (`ServerMisses`).
 - The playlist's catalog is on disk: a database, and beside it saved holiday collections that hold its row
   ids (`VODCatalogStore`). On Apple TV both are in Caches, where the system may delete either one alone
   (`AppCacheDirectory`), and a new database gives out the same row ids again. So anything saved with row
@@ -353,18 +359,9 @@ how to add to it.
 - A title only on the request server still has its own page, `SeerrTitleView` (section 5a).
 - The player for server titles is Apple's `AVPlayer`, not the app's own. It has no subtitle or audio
   settings of this app, and formats Apple cannot play are converted by the server.
-- Closing a title, or changing its quality, before the first frame sends no stop. On Emby and Jellyfin
-  the conversion then runs until the server ends it. Going back to Original does not end one either.
-- `MediaPlaylistWatch` keeps its pairs and episode marks through a profile switch, and a movie it once
-  found on no server is not looked for again until the app restarts.
-- A report still on its way when the profile switches is sent, or held, under the new profile's account.
-- When one server answers and another does not, the library counts as loaded: the silent server's titles are
-  missing until a later read, and the library screens show no message and no Retry.
-- With no playlist library, a My Requests card in the Library view (`PlexBrowseView`) does nothing
-  until the server has the title.
-- `msFetchImageData` follows redirects with the token's headers.
-- An episode list that a server did not answer for leaves out that server's play button on
-  `VODDetailView`, with no message.
+- Plex is not told when a converted stream is no longer wanted; it ends one by itself once nothing reads it.
+- `MediaPlaylistWatch` keeps its pairs and episode marks when the same profile signs in with another account,
+  until the show is opened again.
 
 ## Keeping this current
 

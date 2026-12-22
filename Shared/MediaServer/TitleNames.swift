@@ -102,6 +102,17 @@ enum PlaylistServerLink {
     }
 }
 
+/// Playlist titles looked for on the servers and not found. Each holds only while the libraries stay
+/// as they were: once a server answers or is signed in to, the title is looked for again.
+struct ServerMisses: Sendable {
+    /// Playlist id to the library's turn when it was looked for.
+    private var missed: [String: Int] = [:]
+
+    func has(_ id: String, at turn: Int) -> Bool { missed[id] == turn }
+    mutating func add(_ id: String, at turn: Int) { missed[id] = turn }
+    mutating func remove(_ id: String) { missed[id] = nil }
+}
+
 /// The playlist's copy of one media server title among rows already found by name
 /// (`PlaylistLookup.byName`): the first row the matcher pairs with it, by id.
 enum PlaylistNameMatch {

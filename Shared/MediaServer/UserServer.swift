@@ -113,6 +113,15 @@ final class ServerPlays: @unchecked Sendable {
         return play
     }
 
+    /// The title's play when the server is converting for it, which it no longer is after this.
+    func converted(_ ratingKey: String) -> Play? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let play = byKey[ratingKey], play.transcoding else { return nil }
+        byKey[ratingKey]?.transcoding = false
+        return play
+    }
+
     func end(_ ratingKey: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -140,6 +149,10 @@ protocol PlaySessionServer: MediaServerSession {
 }
 
 extension PlaySessionServer {
+    func endTranscode(_ ratingKey: String) async {
+        if let play = plays.converted(ratingKey) { await stopEncoding(play) }
+    }
+
     func timeline(_ ratingKey: String, state: String, positionMs: Int64, durationMs: Int64) async -> Bool {
         let play = plays.of(ratingKey)
         func say(_ event: ServerPlayEvent, paused: Bool) async -> Bool {

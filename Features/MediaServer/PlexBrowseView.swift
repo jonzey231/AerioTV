@@ -11,6 +11,8 @@ struct PlexBrowseView: View {
     @ObservedObject private var m = MediaServerManager.shared
     @State private var playing: PlexPlayTarget?
     @State private var detail: ServerItem?
+    /// A request the server does not have yet, opened on the request server's page.
+    @State private var requested: SeerrTitle?
     @State private var query = ""
     /// The query once typing pauses, and the library sorted once per change of the library: the
     /// grid used to sort the whole Plex library on every body pass, so on every keystroke.
@@ -32,7 +34,7 @@ struct PlexBrowseView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
-                if m.libraryLoading && !m.libraryLoaded { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
+                if m.libraryLoading && !m.libraryLoaded && m.silentServers.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
                 continueRow
                 requestsRow
                 MSRow(title: "Recently Added", isEmpty: recent.isEmpty) {
@@ -80,6 +82,7 @@ struct PlexBrowseView: View {
         .sheet(item: $detail) { item in
             NavigationStack { ServerTitlePage(item: item) }
         }
+        .sheet(item: $requested) { title in NavigationStack { SeerrTitleView(title: title) } }
         .fullScreenCover(item: $playing) { target in PlexPlayerView(target: target) }
     }
 
@@ -116,7 +119,7 @@ struct PlexBrowseView: View {
             ForEach(requests, id: \.title.key) { r in
                 let hit = m.plexItem(tmdbId: r.title.tmdbId, isMovie: r.title.isMovie)
                 Button {
-                    if let hit { detail = hit }
+                    if let hit { detail = hit } else { requested = r.seerrTitle }
                 } label: {
                     MSPosterCard(imageURL: m.posterURL(tmdbPath: r.title.posterPath),
                                  title: r.title.title, note: MSRequestCopy.label(r))

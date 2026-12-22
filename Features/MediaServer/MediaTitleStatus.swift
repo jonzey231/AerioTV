@@ -22,6 +22,10 @@ final class PlaylistTitleSources: ObservableObject {
     @Published private var episodesOf: [String: [ServerItem]] = [:] { didSet { picked = nil } }
     /// The show's key on each server that has it.
     private var shows: [String] = [] { didSet { picked = nil } }
+    /// The show's key on each server that has it but did not answer for its episodes.
+    @Published private(set) var silent: [String] = []
+    /// `profileSwitches` when the episodes were read: what one account watched is not another's.
+    private var readFor = 0
     /// A request's state for a title Plex lacks: Request, Requested or Downloading. Nil when there is
     /// nothing to offer or say.
     @Published private(set) var requestAction: TitleAction?
@@ -35,15 +39,28 @@ final class PlaylistTitleSources: ObservableObject {
     /// `watching`: the show has been started here, so its next episode date is worth a line.
     func load(isMovie: Bool, title: String, year: Int?, tmdbId: String?, watching: Bool) async {
         await m.loadLibraryIfNeeded()
+        let profile = m.profileSwitches
+        if readFor != profile {
+            readFor = profile
+            episodesOf = [:]
+            silent = []
+        }
         let copy = m.plexCopy(isMovie: isMovie, title: title, year: year, tmdbId: tmdbId)
         let copies = isMovie ? [] : copy.map { m.copies(of: $0) } ?? []
         shows = copies.map(\.ratingKey)
         if copies.isEmpty { episodesOf = [:] }
         let manager = m
-        await withTaskGroup(of: (String, [ServerItem]).self) { group in
-            for show in copies { group.addTask { (show.ratingKey, await manager.episodes(of: show) ?? []) } }
-            for await (key, episodes) in group { episodesOf[key] = episodes }
+        await withTaskGroup(of: (String, [ServerItem]?).self) { group in
+            for show in copies { group.addTask { (show.ratingKey, await manager.episodes(of: show)) } }
+            for await (key, episodes) in group {
+                // No answer leaves what an earlier one said.
+                if let episodes, manager.profileSwitches == profile { episodesOf[key] = episodes }
+            }
         }
+        // Asked anew for the profile in use now, or the page has gone.
+        guard !Task.isCancelled, m.profileSwitches == profile else { return }
+        let missing = shows.filter { episodesOf[$0] == nil }
+        if silent != missing { silent = missing }
         guard m.seerrConnected else {
             requestAction = nil
             requestTitle = nil

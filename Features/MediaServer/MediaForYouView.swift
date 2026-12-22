@@ -189,7 +189,7 @@ struct MediaForYouRows: View {
     private func load(force: Bool = false) async {
         // The request rows read what the discover part loads; they only look up the playlist's copies.
         if part == .ready || part == .waiting {
-            let shown = requests.map(seerrTitle)
+            let shown = requests.map(\.seerrTitle)
             copies = await playlist?.copies(of: shown, movies: movies) ?? [:]
             return
         }
@@ -210,7 +210,7 @@ struct MediaForYouRows: View {
         }
         suggestions = playlist == nil ? await m.suggestions(movies: movies) : []
         let shown = (movies ? m.discoverMovies : m.discoverShows).flatMap(\.items) + suggestions
-            + requests.filter { $0.title.isMovie == movies }.map(seerrTitle)
+            + requests.filter { $0.title.isMovie == movies }.map(\.seerrTitle)
         copies = await playlist?.copies(of: shown, movies: movies) ?? [:]
     }
 
@@ -257,14 +257,9 @@ struct MediaForYouRows: View {
         }
     }
 
-    private func seerrTitle(_ r: OpenRequest) -> SeerrTitle {
-        SeerrTitle(tmdbId: r.title.tmdbId, isMovie: r.title.isMovie, title: r.title.title, year: r.title.year,
-                   posterPath: r.title.posterPath, overview: nil, status: .unknown, download: nil)
-    }
-
     private func requestCard(_ r: OpenRequest) -> some View {
         Button {
-            open(seerrTitle(r))
+            open(r.seerrTitle)
         } label: {
             MSPosterCard(imageURL: m.posterURL(tmdbPath: r.title.posterPath), title: r.title.title, note: MSRequestCopy.label(r))
         }
@@ -274,6 +269,14 @@ struct MediaForYouRows: View {
                 Button("Remove", role: .destructive) { m.dismissRequest(key: r.title.key) }
             }
         }
+    }
+}
+
+extension OpenRequest {
+    /// The request server's title it is for, to open its page.
+    var seerrTitle: SeerrTitle {
+        SeerrTitle(tmdbId: title.tmdbId, isMovie: title.isMovie, title: title.title, year: title.year,
+                   posterPath: title.posterPath, overview: nil, status: .unknown, download: nil)
     }
 }
 

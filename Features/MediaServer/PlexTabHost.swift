@@ -73,6 +73,7 @@ struct PlexTabHost<Playlist: View>: View {
                         .padding(.horizontal, msEdge)
                         .padding(.vertical, 6)
                 }
+                if view == .library && !detailPushed { noAnswer }
                 if view == .browse {
                     MediaBrowseView(kind: kind, showCollections: playlistHasContent,
                                     onCollection: pickFromBrowse,
@@ -88,6 +89,22 @@ struct PlexTabHost<Playlist: View>: View {
                     MediaForYouView(kind: kind)
                 }
             }
+        }
+    }
+
+    /// Servers whose titles are missing from the library because they did not answer.
+    @ViewBuilder private var noAnswer: some View {
+        if let text = MediaServerCopy.noAnswer(m.silentServers, "titles") {
+            HStack(spacing: 12) {
+                Text(text).font(.callout).foregroundStyle(.secondary)
+                Button("Retry") { Task { await m.retrySilentServers() } }.buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, msEdge)
+            .padding(.vertical, 6)
+            #if os(tvOS)
+            .focusSection()
+            #endif
         }
     }
 
@@ -181,7 +198,12 @@ private struct KeepMatchesCurrent: ViewModifier {
                     let media = MediaServerManager.shared
                     if media.openRequests.contains(where: { $0.state == .downloading }) { await media.refreshRequests() }
                 } }
-                try? await Task.sleep(for: .seconds(60))
+                for _ in 0..<3 {
+                    try? await Task.sleep(for: .seconds(20))
+                    if Task.isCancelled { return }
+                    // A server that did not answer is asked again before the minute is up.
+                    if !MediaServerManager.shared.silentServers.isEmpty { Task { await MediaServerManager.shared.askSilentServers() } }
+                }
             }
         }
     }

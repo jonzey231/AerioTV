@@ -148,8 +148,21 @@ enum MediaServerCopy {
     /// What is connected: "Plex", "Emby and Seerr", "Plex, Emby, Jellyfin and Seerr".
     static func subtitle(_ servers: Set<ServerKind>, seerr: Bool) -> String {
         let names = ServerKind.allCases.filter { servers.contains($0) }.map(\.label) + (seerr ? ["Seerr"] : [])
-        guard let last = names.last else { return "Not connected" }
+        return list(names) ?? "Not connected"
+    }
+
+    /// "Plex", "Plex and Emby", "Plex, Emby and Jellyfin"; nil for none.
+    private static func list(_ names: [String]) -> String? {
+        guard let last = names.last else { return nil }
         return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
+    }
+
+    /// Shown with Retry for the servers, by tag, whose `what` ("titles", "episodes") is missing;
+    /// nil when every one answered.
+    static func noAnswer(_ tags: [String], _ what: String) -> String? {
+        list(tags.map { ServerRef.label(of: ServerRef.global(tag: $0, "")) }).map {
+            "\($0) did not answer, so \(tags.count == 1 ? "its" : "their") \(what) could not be shown."
+        }
     }
 
     /// Under the request server's rows. `via` is the server whose password signs in, nil with Plex.

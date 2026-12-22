@@ -10,14 +10,22 @@ import Foundation
     var ids: [String: String]
     var now: Int64 = 1_000_000
     var saved: [[PendingReports.Report]] = []
+    /// What is held for the accounts not in use, by owner.
+    var heldFor: [String: [PendingReports.Report]] = [:]
+    /// Runs while a server is being reached.
+    var reaching: () -> Void = {}
     /// Servers that cannot be reached at all.
     var unreachable = Set<String>()
     lazy var watch = ServerWatch(ServerWatch.Host(
         library: { self.library },
-        session: { tag in self.unreachable.contains(tag) ? nil : self.servers[tag].map { TaggedSession($0) } },
+        session: { tag in
+            self.reaching()
+            return self.unreachable.contains(tag) ? nil : self.servers[tag].map { TaggedSession($0) }
+        },
         serverIds: { self.ids },
         nowMs: { self.now },
-        save: { self.saved.append($0) }))
+        save: { self.saved.append($0) },
+        amend: { owner, change in self.heldFor[owner] = change(self.heldFor[owner] ?? []) }))
 
     init(_ servers: [FakeServer]) async {
         self.servers = Dictionary(uniqueKeysWithValues: servers.map { (TaggedSession($0).tag, $0) })
@@ -27,7 +35,72 @@ import Foundation
     }
 }
 
+/// Another profile comes into use while the last one's reports are still on their way: they are its
+/// own, so none is sent to the new one's account or held under it.
+@MainActor private func profileSwitchTests() async {
+    let minute: Int64 = 60_000
+    let gate = Gate(2), asked = Counter()
+    let server = FakeServer(movies: [aMovie("1", tmdb: "5"), aMovie("2", tmdb: "6")], shows: [aShow("9", tmdb: "77")],
+                            episodes: ["9": (1...3).map { anEpisode("9\($0)", of: "9", 1, $0) }],
+                            delay: { if $0 == "playing 1 1" { asked.bump(); await gate.arrive() } })
+    let rig = await WatchRig([server])
+    let film = WatchedTitle(aMovie("1", tmdb: "5")), other = WatchedTitle(aMovie("2", tmdb: "6"))
+    let season = (1...3).map { WatchedTitle(anEpisode("9\($0)", of: "9", 1, $0)) }
+
+    let under = rig.watch.report(film, state: "playing", positionMs: 1, durationMs: 100 * minute)
+    for _ in 0..<2_000 where asked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
+    let late = [
+        rig.watch.report(film, state: "paused", positionMs: 2, durationMs: 100 * minute),
+        rig.watch.report(film, state: "stopped", positionMs: 3, durationMs: 100 * minute),
+        rig.watch.mark(other, watched: true),
+        rig.watch.markAll(season, watched: true),
+    ]
+    rig.watch.reset(pending: [], owner: "@prof:b")
+    rig.ids = [:]
+    await gate.arrive()
+    for task in [under] + late { await task.value }
+    eq(server.calls, ["playing 1 1"], "nothing goes to the next profile's account")
+    check(rig.watch.pending.isEmpty && rig.saved.isEmpty, "nor is held under it")
+    let held = (rig.heldFor[""] ?? []).sorted { $0.ratingKey < $1.ratingKey }
+    eq(held.map(\.ratingKey), ["1", "2", "91", "92", "93"], "the stop and the marks wait for the profile they are of")
+    eq(held.first, PendingReports.Report(serverId: "srv", ratingKey: "1", positionMs: 3, durationMs: 100 * minute, watched: nil, atMs: rig.now),
+       "where it was left, not where it was paused")
+    eq(rig.heldFor.count, 1, "and for no other")
+
+    // The switch comes while the server is being reached.
+    rig.watch.reset(pending: [], owner: "")
+    rig.ids = ["plex": "srv"]
+    rig.heldFor = [:]
+    server.clearCalls()
+    rig.reaching = { rig.watch.reset(pending: [], owner: "@prof:b") }
+    await rig.watch.report(film, state: "stopped", positionMs: 4, durationMs: 100 * minute).value
+    check(server.calls.isEmpty && rig.heldFor[""]?.map(\.positionMs) == [4], "a server that answers for the next profile is not told")
+    rig.reaching = {}
+
+    // Back again: what was held is sent, to the account it is of.
+    rig.watch.reset(pending: rig.heldFor[""] ?? [], owner: "")
+    await rig.watch.sendPending { _ in 0 }
+    eq(server.calls, ["stopped 1 4"], "sent once its profile is back")
+    eq(rig.watch.pending, [], "and let go")
+
+    // One that got through before the switch lets go of what was held for its own profile.
+    let door = Gate(2), knocked = Counter()
+    let slow = FakeServer(movies: [aMovie("1", tmdb: "5")], delay: { if $0.hasPrefix("stopped") { knocked.bump(); await door.arrive() } })
+    let two = await WatchRig([slow])
+    let old = PendingReports.Report(serverId: "srv", ratingKey: "1", positionMs: 1, durationMs: 1, watched: nil, atMs: two.now)
+    two.heldFor[""] = [old]
+    two.watch.reset(pending: [old], owner: "")
+    let sending = Task { await two.watch.sendPending { _ in 0 } }
+    for _ in 0..<2_000 where knocked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
+    two.watch.reset(pending: [], owner: "@prof:b")
+    await door.arrive()
+    await sending.value
+    eq(two.heldFor[""], [], "sent before the switch, let go after it")
+    check(two.saved.isEmpty, "the next profile's own are left alone")
+}
+
 @MainActor func serverWatchTests() async {
+    await profileSwitchTests()
     let minute: Int64 = 60_000
 
     // MARK: One server costs exactly what it did

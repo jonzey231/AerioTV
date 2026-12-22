@@ -285,6 +285,18 @@ private func embySessionTests() async {
     _ = await session(tc, plays: converting).timeline("101", state: "stopped", positionMs: 2, durationMs: 1)
     eq(bodyObject(tc.requests.first)?["PlayMethod"] as? String, "Transcode", "is said to be converted")
     check(tc.last?.method == "DELETE" && tc.last?.url == "\(root)/Videos/ActiveEncodings?DeviceId=device%201&PlaySessionId=\(playId)", "and stops the server converting")
+
+    // Another quality, or leaving before anything played.
+    let swapped = ServerPlays(), wire = embyServer()
+    let tagged = TaggedSession(session(wire, plays: swapped))
+    await tagged.endTranscode("emby-abc:101")
+    eq(wire.requests.count, 0, "nothing converting, nothing to stop")
+    _ = tagged.transcodeURL(ratingKey: "emby-abc:101", maxKbps: 4_000, sessionId: "ignored")
+    let same = swapped.of("101").id
+    await tagged.endTranscode("emby-abc:101")
+    await tagged.endTranscode("emby-abc:101")
+    eq(wire.requests.map(\.method), ["DELETE"], "the conversion is stopped, once")
+    check(wire.last?.url.hasSuffix("PlaySessionId=\(same)") == true && swapped.of("101") == ServerPlays.Play(id: same), "and the play session goes on, no longer converting")
 }
 
 private func embyConnectTests() async {

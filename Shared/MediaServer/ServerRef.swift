@@ -194,6 +194,7 @@ struct TaggedSession: MediaServerSession {
     func transcodeURL(ratingKey: String, maxKbps: Int, sessionId: String) -> URL? {
         inner.transcodeURL(ratingKey: ServerRef.local(ratingKey), maxKbps: maxKbps, sessionId: sessionId)
     }
+    func endTranscode(_ ratingKey: String) async { await inner.endTranscode(ServerRef.local(ratingKey)) }
     func posterURL(thumb: String, width: Int) -> URL? {
         inner.posterURL(thumb: ServerRef.thumb(thumb).path, width: width)
     }

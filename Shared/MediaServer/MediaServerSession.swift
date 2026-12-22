@@ -34,6 +34,8 @@ protocol MediaServerSession: Sendable {
     func playbackURL(partKey: String) -> URL?
     /// A stream the server prepares, at no more than `maxKbps`.
     func transcodeURL(ratingKey: String, maxKbps: Int, sessionId: String) -> URL?
+    /// Stops the server converting this title, when it is, without ending the playback.
+    func endTranscode(_ ratingKey: String) async
     func posterURL(thumb: String, width: Int) -> URL?
     var playbackHeaders: [String: String] { get }
     func fixFor(cannotPlayHere: Bool, httpStatus: Int, alreadyTranscoding: Bool) -> ServerFix?
@@ -42,4 +44,6 @@ protocol MediaServerSession: Sendable {
 extension MediaServerSession {
     func favorites() async -> [ServerItem]? { nil }
     func setFavorite(_ ratingKey: String, on: Bool) async -> Bool { false }
+    /// Plex ends a conversion by itself once nothing reads it.
+    func endTranscode(_ ratingKey: String) async {}
 }

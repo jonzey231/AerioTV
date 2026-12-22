@@ -232,6 +232,11 @@ private func jellyfinPlayTests() async {
     _ = await session(tc, plays: converting).timeline("1", state: "stopped", positionMs: 2, durationMs: 1)
     eq(bodyObject(tc.requests.first)?["PlayMethod"] as? String, "Transcode", "is said to be converted")
     check(tc.last?.method == "DELETE" && tc.last?.url == "\(address)/Videos/ActiveEncodings?deviceId=device%201&playSessionId=\(play)", "and stops the server converting")
+
+    let left = ServerPlays(), net = jellyfinServer()
+    _ = session(net, plays: left).transcodeURL(ratingKey: "1", maxKbps: 4_000, sessionId: "ignored")
+    await session(net, plays: left).endTranscode("1")
+    eq(net.requests.map { "\($0.method) \(pathOf($0.url))" }, ["DELETE /Videos/ActiveEncodings"], "leaving before the first frame stops it too")
 }
 
 /// The same budgets as Emby's: a refresh is one list of libraries and a call per 200 titles, and a

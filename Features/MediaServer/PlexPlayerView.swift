@@ -44,6 +44,12 @@ final class PlexPlaybackController: ObservableObject {
     private static let moveCopyEvery: TimeInterval = 30
     private let sessionId = UUID().uuidString
     private var transcoding = false
+    /// The server being told to stop converting: the next stream waits for it.
+    private var ending: Task<Void, Never>?
+    /// Counts the streams asked for, so one overtaken by another or by leaving is let go.
+    private var loads = 0
+    /// Whether the server has been told of this playback, so it is also told where it ended.
+    private var told = false
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
     private var rateObserver: NSKeyValueObservation?
@@ -71,6 +77,7 @@ final class PlexPlaybackController: ObservableObject {
         }
         guard !stopped else { return }
         await load(transcode: false)
+        guard !stopped else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -119,10 +126,36 @@ final class PlexPlaybackController: ObservableObject {
         await load(transcode: choice != .original)
     }
 
+    /// Tells the server to stop converting what was playing, when it was.
+    @discardableResult
+    private func endConversion() -> Task<Void, Never>? {
+        if transcoding {
+            transcoding = false
+            let key = item.ratingKey
+            ending = Task { await MediaServerManager.shared.endTranscode(key) }
+        }
+        return ending
+    }
+
     private func load(transcode: Bool) async {
+        loads += 1
+        let number = loads
         let manager = MediaServerManager.shared
-        guard let source = await manager.playbackSource(for: item, transcode: transcode, sessionId: sessionId,
-                                                  maxKbps: quality.maxKbps ?? 20_000) else {
+        // The next stream goes by the same play session, so the last one has to be over first. Its
+        // item goes before that: a part it asked for late would start the conversion again.
+        if transcoding {
+            seeked = false
+            player.replaceCurrentItem(with: nil)
+        }
+        await endConversion()?.value
+        guard number == loads, !stopped else { return }
+        let found = await manager.playbackSource(for: item, transcode: transcode, sessionId: sessionId,
+                                                 maxKbps: quality.maxKbps ?? 20_000)
+        guard number == loads, !stopped else {
+            if stopped && transcode { await manager.endTranscode(item.ratingKey) }
+            return
+        }
+        guard let source = found else {
             failure = "\(ServerRef.label(of: item.ratingKey)) could not be reached. Check that the server is on and try again."
             starting = false
             return
@@ -134,12 +167,12 @@ final class PlexPlaybackController: ObservableObject {
         statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] observed, _ in
             switch observed.status {
             case .readyToPlay:
-                Task { @MainActor [weak self] in self?.becameReady() }
+                Task { @MainActor [weak self] in self?.becameReady(number) }
             case .failed:
                 let nsError = observed.error as NSError?
                 let domain = nsError?.domain ?? ""
                 let http = observed.errorLog()?.events.map(\.errorStatusCode).first(where: { $0 != 0 }) ?? 0
-                Task { @MainActor [weak self] in self?.failed(domain: domain, http: http) }
+                Task { @MainActor [weak self] in self?.failed(number, domain: domain, http: http) }
             default:
                 break
             }
@@ -150,7 +183,8 @@ final class PlexPlaybackController: ObservableObject {
         player.play()
     }
 
-    private func becameReady() {
+    private func becameReady(_ number: Int) {
+        guard number == loads else { return }
         starting = false
         guard !seeked else { return }
         seeked = true
@@ -159,7 +193,9 @@ final class PlexPlaybackController: ObservableObject {
         }
     }
 
-    private func failed(domain: String, http: Int) {
+    private func failed(_ number: Int, domain: String, http: Int) {
+        // A stream being replaced may break off as the server stops converting it.
+        guard number == loads, !stopped else { return }
         // A network failure is not a format failure: only the second is fixed by converting.
         let cannotPlayHere = domain != NSURLErrorDomain
         switch MediaServerManager.shared.currentSession(for: item.ratingKey)?.fixFor(cannotPlayHere: cannotPlayHere, httpStatus: http, alreadyTranscoding: transcoding) {
@@ -200,6 +236,7 @@ final class PlexPlaybackController: ObservableObject {
 
     private func report(state: String) {
         guard !starting, !stopped, positionMs > 0 else { return }
+        told = true
         MediaServerManager.shared.report(WatchedTitle(item), state: state, positionMs: positionMs, durationMs: durationMs)
         if state != "playing" || Date().timeIntervalSince(copyMovedAt) >= Self.moveCopyEvery {
             movePlaylistCopy(positionMs: positionMs, durationMs: durationMs)
@@ -219,7 +256,8 @@ final class PlexPlaybackController: ObservableObject {
         Self.isPlaying = false
         ticker?.cancel()
         ticker = nil
-        let item = self.item, pos = positionMs, dur = durationMs, wasPlaying = !starting || failure == nil
+        // Left while one stream was taking another's place: it ended where the last one was.
+        let item = self.item, pos = told && !seeked ? resumeMs : positionMs, dur = durationMs, wasPlaying = !starting || failure == nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         statusObserver = nil
@@ -229,6 +267,9 @@ final class PlexPlaybackController: ObservableObject {
         if wasPlaying && pos > 0 {
             MediaServerManager.shared.report(WatchedTitle(item), state: "stopped", positionMs: pos, durationMs: dur)
             movePlaylistCopy(positionMs: pos, durationMs: dur)
+        } else {
+            // Nothing was reported, so no stop says that the conversion is over.
+            endConversion()
         }
     }
 }

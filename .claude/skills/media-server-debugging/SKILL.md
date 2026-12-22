@@ -16,7 +16,7 @@ it is stored) or go away (then it was in memory); is the server's own app right?
 
 | Seen | Likely cause | Look at |
 |---|---|---|
-| Titles of one server missing | Another server answered, so the library counts as loaded (a known limit); a first read that broke off; silent server left alone 20 seconds; libraries not chosen; sign-in unreadable | `libraryLoaded`, `ServerRows`, `reach(_:)`, `ServerLibraryReader.chosen(_:_:)`, `config` `libraryKeys` |
+| Titles of one server missing | Another server answered, so the library counts as loaded; a first read that broke off; silent server left alone 20 seconds; libraries not chosen; sign-in unreadable | `silentServers`, `libraryLoaded`, `ServerRows`, `reach(_:)`, `ServerLibraryReader.chosen(_:_:)`, `config` `libraryKeys` |
 | All server titles missing from the grid | Playlist catalog not on screen yet, a genre filter is on, or hidden titles are shown | `ServerTiles.wanted(serverConnected:hasViews:catalog:)`, `ServerTiles.join(filtered:listed:catalog:)` |
 | Same title twice | No TMDB id on one side; years differ; two titles share name and year (kept apart on purpose) | `TitleMatcher`, `PlaylistNameMatch`, `MultiServerLibrary` |
 | Wrong titles in a holiday collection | A saved list of row ids used with another database file or another import | `catalogStamp`, `CollectionCacheKey`, `docs/MediaServers.md` section 4 |
@@ -27,10 +27,10 @@ it is stored) or go away (then it was in memory); is the server's own app right?
 | Watched does not reach the server | Not the default profile; `playlistWatch` off; title not paired; report held | `enabled` in `MediaPlaylistWatch`, `PendingReports` |
 | Watched on the server, not shown here | Episodes are read when the show's page opens; the local mark is newer | `noteSeries`, `ServerMarks.merge(local:server:)` |
 | Signed out by itself | Keychain locked and read as gone; a sign-out from another device; Jellyfin signed in twice under one device id | `SharedSetup.takes`, `receiveSync`, `JellyfinClient` |
-| Another profile's titles or marks | Data not cleared on a switch, or a late answer kept | `rescope()`, `scope` checks, `MediaPlaylistWatch` (a known limit) |
+| Another profile's titles or marks | Data not cleared on a switch, or a late answer kept | `rescope()`, `scope` checks, `accountLeaves()` in `MediaPlaylistWatch`, `From` in `ServerWatch` |
 | Setup does not arrive on another device | Category off; sign-ins need their own category; change older than what is there; server could not be reached yet | `docs/DispatcharrSyncSchema.md` sections 4.14 and 4.15, `retryUnapplied()`, `SharedSetup.merge` |
 | "Could not be played" | 401 or 403: account or Plex Pass; otherwise format, then the converted stream failed too | `ServerPlayback.fixFor`, `PlexPlayback.fixFor`, `failed` in `PlexPlaybackController` |
-| Server goes on converting | A play that ended without "stopped" (known limit: before the first frame) | `stop()` in `PlexPlaybackController`, `ServerPlays`, `stopEncoding` |
+| Server goes on converting | A play that ended without "stopped", or a quality change that did not end the last stream | `stop()` and `endConversion()` in `PlexPlaybackController`, `ServerPlays`, `stopEncoding` |
 | Request button wrong | Status is the request server's, for its own media server only; title matched to another id; a child's profile | `TitleActions.of(playable:status:download:)`, `mayRequest`, `PlaylistTitleSources` |
 | Request never becomes ready | Library not read again; polling stopped after 20 looks | `RequestPolling`, `RequestRules` |
 | Rows slow or empty | Too many requests; reads waiting for playback to end; one server slow | `mayWorkInBackground`, `ServerLibraryReader.each`, `requestTitles` |
