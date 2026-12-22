@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that the guidance for coding agents still matches the code.
 
-Reads docs/MediaServers.md and every Markdown file under .claude/rules, .claude/agents and
+Reads docs/MediaServers.md, docs/Performance.md and every Markdown file under .claude/rules, .claude/agents and
 .claude/skills, and fails (exit 1) when one of them:
 - names in backticks a file, folder, Swift type, `Type.member` or `function()` that does not exist;
 - names a skill or an agent that does not exist, or a section docs/MediaServers.md does not have;
@@ -24,7 +24,7 @@ import sys
 # Names that are right but are not declared in this repo.
 OUTSIDE = {
     # Apple's frameworks and Swift itself
-    "AVPlayer", "AVURLAsset", "AVURLAssetHTTPHeaderFieldsKey", "BGTaskScheduler", "Button", "CodingKeys",
+    "AnyView", "AVPlayer", "AVURLAsset", "AVURLAssetHTTPHeaderFieldsKey", "BGTaskScheduler", "Button", "CodingKeys",
     "CustomStringConvertible", "Dictionary", "EquatableView", "FocusState", "focusSection()", "ForEach", "Foundation",
     "Hashable", "Keychain", "LazyVGrid", "LazyVStack", "MainActor", "NavigationStack", "ObservableObject",
     "ObservedObject", "Published", "Sendable", "State", "StateObject", "SwiftUI", "Task", "Task.detached",
@@ -257,7 +257,7 @@ def check_file(repo, path, text):
 
 def guidance(repo):
     wanted = re.compile(r"\.claude/(rules|agents|skills)/.*\.md")
-    return sorted(f for f in repo.files if f == "docs/MediaServers.md" or wanted.fullmatch(f))
+    return sorted(f for f in repo.files if f in ("docs/MediaServers.md", "docs/Performance.md") or wanted.fullmatch(f))
 
 
 def self_test(repo):

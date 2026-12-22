@@ -73,6 +73,7 @@ TESTS=(
     JellyfinTests.swift
     JellyfinSignInTests.swift
     ServerMixTests.swift
+    PerformanceBudgetTests.swift
     ServerWatchTests.swift
     TransportTests.swift
     ParserTests.swift
