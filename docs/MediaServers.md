@@ -29,15 +29,17 @@ Kotlin file mean that repo.
 | `Shared/MediaServer/ServerWatch.swift` | Telling every server what is watched, in order, and holding what one did not take |
 | `Shared/MediaServer/MediaPlaylistWatch.swift` | Pairing a playlist title with its server copy, both directions |
 | `Shared/MediaServer/MediaState.swift` | Pure rules: watched, hidden, held reports, badges, title page words, `ServerOnlyMarks` |
+| `Shared/MediaServer/ServerShowSource.swift` | Pure rules for a server-only title on the full page: its id, seasons, marks, resume |
 | `Shared/MediaServer/PlexPlaybackRules.swift` | Next episode, playlist copy place, playback error rules |
 | `Shared/MediaServer/TitleMatcher.swift`, `Shared/MediaServer/TitleNames.swift` | Matching by TMDB id, then name and year |
 | `Shared/MediaServer/MediaServerConfig.swift` | Stored setup, `MediaScope`, `MediaServerSecretKey` |
 | `Shared/MediaServer/SharedSetup.swift`, `Shared/MediaServer/MediaSharedStore.swift` | The document devices share, and its merge |
 | `Shared/MediaServer/RequestRules.swift`, `Shared/MediaServer/MediaGates.swift` | Request states, who may request, when polling stops |
 | `Networking/MediaServer/` | `PlexClient`, `EmbyClient`, `JellyfinClient`, `SeerrClient` over one `MediaTransport` |
-| `Features/MediaServer/` | Settings, sign-in, For You, Browse, title pages, the player |
+| `Features/MediaServer/` | Settings, sign-in, For You, Browse, the request page, the player |
+| `Features/MediaServer/ServerTitlePage.swift` | Opens a server title on `VODDetailView` (`ServerTitleItems`, `ServerTitlePage`) |
 | `Features/Onboarding/MediaServerSetupStepView.swift` | The optional setup step |
-| `Features/VOD/MoviesView.swift`, `Features/VOD/VODDetailView.swift` | The playlist's own grid and title page, which show server copies too |
+| `Features/VOD/MoviesView.swift`, `Features/VOD/VODDetailView.swift` | The grid and the one title page, for playlist and server titles |
 | `Scripts/media-server-tests/` | Tests, fixtures, coverage gate, sync guard |
 
 Search these rather than reading them whole: `Features/VOD/MoviesView.swift` (about 5,900 lines),
@@ -47,7 +49,7 @@ Search these rather than reading them whole: `Features/VOD/MoviesView.swift` (ab
 `Models/VODModels.swift` (2,100), `Shared/SyncManager.swift` (2,600), `docs/DispatcharrSyncSchema.md` (1,500).
 
 **Names that mislead.** Plex came first, so `plexMovies`, `plexShows`, `plexItem`, `plexCopy`,
-`plexPoster`, `PlexDetailView`, `PlexPlayerView` and `PlexCards` serve every server. In new code use
+`plexPoster`, `PlexPlayerView` and `PlexCards` serve every server. In new code use
 `ServerKind`, `ServerItem` and `ServerRef`.
 
 **Where rules live.** There is no unit test target. The tests compile files that import Foundation
@@ -206,24 +208,32 @@ account has answered without them.
 
 ## 5a. Title pages
 
-**The rule:** a title looks and works the same wherever it was opened from. Android has one page for
-playlist and server titles alike. **This app does not yet.** There are three pages:
+**The rule:** a title looks and works the same wherever it was opened from. As on Android
+(`ServerShowSource`), playlist and server titles share one page:
 
 | Page | For | Opened |
 |---|---|---|
-| `VODDetailView` | Playlist titles, with a play button per server copy | Pushed |
-| `PlexDetailView` | Titles opened as a server's, mostly ones the playlist lacks | Sheet |
-| `SeerrTitleView` | Titles from the request server that neither has | Sheet |
+| `VODDetailView` | Playlist titles, and titles only on a server | Pushed, or a sheet through `ServerTitlePage` |
+| `SeerrTitleView` | Titles from the request server that no server and no playlist has | Sheet |
 
+- A server-only title is a stand-in `VODDisplayItem`: id `ms:<global key>`
+  (`ServerShowSource.pageID`), server id `ServerOnlyMarks.standInServerID`. Make one with
+  `ServerTitleItems.item(_:)`; `ServerShowSource.key(id:serverID:)` reads it back. Grid cards
+  (`plexlib:` ids) open the same way.
+- On it, seasons, episodes and progress come from the server session (`episodes(of:)`,
+  `ServerShowSource.seasons` and `marks`), plays go to that server, and marking watched calls
+  `markWatched` only: never `WatchProgressManager`, never sync. Watchlist and hidden use the stand-in
+  server id, which sync leaves out. An episode list the server did not answer shows a Retry; a show
+  the request server knows offers Request Missing Seasons.
+- `ServerTitlePage` shows the playlist's copy when there is one (`PlaylistLookup`), else the server
+  stand-in. Sheets (For You, Browse, requests) use it; pushes in `MoviesView` and the "Episodes on"
+  button on a playlist title push the stand-in directly. Deep links accept `ms:` ids.
 - They share the top part, `Features/MediaServer/TitleDetailHeader.swift` (`DetailHeader`,
   `DetailPlay`, `DetailAction`, `DetailBadgeRow`) and the words (`DetailCopy`). Change those there, once.
-- `PlexDetailView` has no Watchlist, mark as watched, season tabs, trailer or cast.
-- Before opening a page, look for a better one: the playlist's copy (`PlaylistLookup`), then the
-  server's (`plexItem(tmdbId:isMovie:)`), then the request page. `MediaForYouView` and `gridPoster` in
+- Before opening a page, look for a better one: the playlist's copy, then the server's
+  (`plexItem(tmdbId:isMovie:)`), then the request page. `MediaForYouView` and `gridPoster` in
   `MoviesView` show how.
-- Do not add a fourth page, and do not grow `PlexDetailView` with parts `VODDetailView` already has.
-  Moving server titles onto `VODDetailView` is the direction; it is a visible change that needs the
-  maintainer's yes.
+- Do not add another page. A part a server title needs goes into `VODDetailView` behind `serverKey`.
 
 ## 6. Sync, sharing and old apps
 
@@ -331,7 +341,7 @@ how to add to it.
 
 ## Known limits
 
-- No one title page yet (section 5a).
+- A title only on the request server still has its own page, `SeerrTitleView` (section 5a).
 - The player for server titles is Apple's `AVPlayer`, not the app's own. It has no subtitle or audio
   settings of this app, and formats Apple cannot play are converted by the server.
 - Closing a title, or changing its quality, before the first frame sends no stop. On Emby and Jellyfin

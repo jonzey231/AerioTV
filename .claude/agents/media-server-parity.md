@@ -44,7 +44,7 @@ into; name the base). For each thing it touches:
 - **Shared cases.** `Scripts/media-server-tests/fixtures/title-match-cases.json` and
   `Scripts/media-server-tests/fixtures/sync-cases.json` must be the same as the siblings' copies, apart from
   line endings: compare `git show` output with `diff --strip-trailing-cr`. List cases only one side has.
-- **Limits.** `docs/MediaServers.md` lists known differences (title pages, for one). A listed one is not
+- **Limits.** `docs/MediaServers.md` lists known differences (the request-only title page, for one). A listed one is not
   news; one this change closes or widens is.
 
 A platform difference that fits the platform (a remote, a missing system feature) is not a mismatch.

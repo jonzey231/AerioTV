@@ -34,8 +34,9 @@ older feature: do not copy from it.
 - Watching either copy moves both, and every play button of a show names one episode: pass the
   playlist's next episode to `PlexNextEpisode.pick(_:playlist:)`. Never write a progress row under a
   server's id. Every way a play ends must end its session and conversion.
-- One title should look the same wherever it opens. Do not add another title page, and change
-  shared parts in `Features/MediaServer/TitleDetailHeader.swift`.
+- One title should look the same wherever it opens. Playlist and server-only titles both use
+  `VODDetailView` (server ones through `ServerTitleItems` / `ServerTitlePage`, docs section 5a). Do
+  not add another title page, and change shared parts in `Features/MediaServer/TitleDetailHeader.swift`.
 - Secrets go in headers only, never in an address, a stored key, a log or a message. New calls go
   through `MediaTransport`. A new secret shape goes into `DebugLogger.sanitize(_:)` in the same change.
 - Old apps must keep working. New shared data is a new part or field that they skip, never a changed

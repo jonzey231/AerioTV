@@ -16,8 +16,10 @@ Facts and names are in `docs/MediaServers.md` sections 5a and 7. This is how to 
 
 ## Title pages
 
-- One title, one look. This app still has separate pages for server and request titles. Do not add
-  another, and do not copy a part from one to the other.
+- One title, one look. Playlist and server-only titles share `VODDetailView`; a server title opens
+  as `ServerTitleItems.item(_:)` (pushed) or in `ServerTitlePage` (a sheet). Only request-server
+  titles have their own page, `SeerrTitleView`. Do not add another, and do not copy a part from one
+  to the other. Server-only marks go to the server, never to local progress or sync.
 - Change the shared top in `Features/MediaServer/TitleDetailHeader.swift`; `DetailPlay` and
   `DetailAction` are how a page fills it in.
 - A new way to open a title tries the playlist's copy, then the server's, then the request page.
@@ -55,8 +57,8 @@ Design each one, for one server and for a server among several:
 | Sign-in needed again | A sentence and a way to do it, in Settings |
 | Still working | The button says so and does not fire twice |
 
-`PlexDetailView` shows the pattern: `episodesFailed` and its Retry, which calls `retryServer(of:)`
-first so the server is asked at once.
+`VODDetailView` shows the pattern for server titles: `serverEpisodesFailed` and its Retry
+(`serverEpisodesRetry`), which calls `retryServer(of:)` first so the server is asked at once.
 
 A failed action says so where it was pressed. Do not hide it.
 
