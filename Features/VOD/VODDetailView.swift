@@ -426,7 +426,7 @@ struct VODDetailView: View {
             for copy in serverCopies {
                 let resuming = copy.viewOffsetMs > 0 && copy.viewCount == 0
                 plays.append(DetailPlay(
-                    label: "Play from \(ServerRef.label(of: copy.ratingKey))",
+                    label: PlaySourceLabel.resume(server: ServerRef.label(of: copy.ratingKey), positionMs: copy.viewOffsetMs),
                     detail: resuming ? DetailCopy.timeLeft(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil,
                     progress: resuming ? DetailCopy.progress(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil
                 ) { plexPlaying = PlexPlayTarget(item: copy, startMs: copy.viewOffsetMs) })
@@ -450,7 +450,7 @@ struct VODDetailView: View {
             for copy in serverCopies {
                 let resuming = copy.viewOffsetMs > 0 && copy.viewCount == 0
                 plays.append(DetailPlay(
-                    label: "Play from \(ServerRef.label(of: copy.ratingKey))",
+                    label: PlaySourceLabel.resume(server: ServerRef.label(of: copy.ratingKey), positionMs: copy.viewOffsetMs),
                     detail: resuming ? DetailCopy.timeLeft(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil,
                     progress: resuming ? DetailCopy.progress(positionMs: copy.viewOffsetMs, durationMs: copy.durationMs) : nil
                 ) { plexPlaying = PlexPlayTarget(item: copy, startMs: copy.viewOffsetMs) })

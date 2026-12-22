@@ -283,6 +283,7 @@ existing one means, never add to another category, update the schema doc, and ad
 
 - The app's name for "the server" is `ServerNaming.name`: the one set up ("Plex", "Emby",
   "Jellyfin"), or "Media Server" with several. Request wording uses `ServerNaming.requests`.
+- A movie button that starts part way says "Resume", on every page (`PlaySourceLabel.resume`).
 - A play button names the title's own server: `ServerRef.label(of:)`, "Play from Emby", "Resume S1 E2
   from Plex". With no server set up nothing is named.
 - Badges come from `SourceBadge`: "On Plex", "In Playlist", "Plex + Playlist", "Partly on Plex".
