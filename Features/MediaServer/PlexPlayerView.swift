@@ -35,6 +35,8 @@ final class PlexPlaybackController: ObservableObject {
     private var resumeMs: Int64 = 0
 
     private var item: ServerItem
+    /// Who was signed in when it opened: what is watched is told as them, or not at all.
+    private var account: ServerWatch.Account?
     private let startMs: Int64
     private let fromStart: Bool
     /// The playlist's copy of what is playing.
@@ -65,6 +67,7 @@ final class PlexPlaybackController: ObservableObject {
     func start() async {
         guard !stopped else { return }
         Self.isPlaying = true
+        if account == nil { account = MediaServerManager.shared.watchAccount }
         // The list may not carry the file; the title's own record does.
         if item.partKey == nil, let full = await MediaServerManager.shared.fullItem(item.ratingKey) { item = full }
         resumeMs = startMs
@@ -237,7 +240,7 @@ final class PlexPlaybackController: ObservableObject {
     private func report(state: String) {
         guard !starting, !stopped, positionMs > 0 else { return }
         told = true
-        MediaServerManager.shared.report(WatchedTitle(item), state: state, positionMs: positionMs, durationMs: durationMs)
+        MediaServerManager.shared.report(WatchedTitle(item), state: state, positionMs: positionMs, durationMs: durationMs, as: account)
         if state != "playing" || Date().timeIntervalSince(copyMovedAt) >= Self.moveCopyEvery {
             movePlaylistCopy(positionMs: positionMs, durationMs: durationMs)
         }
@@ -265,7 +268,7 @@ final class PlexPlaybackController: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         if wasPlaying && pos > 0 {
-            MediaServerManager.shared.report(WatchedTitle(item), state: "stopped", positionMs: pos, durationMs: dur)
+            MediaServerManager.shared.report(WatchedTitle(item), state: "stopped", positionMs: pos, durationMs: dur, as: account)
             movePlaylistCopy(positionMs: pos, durationMs: dur)
         } else {
             // Nothing was reported, so no stop says that the conversion is over.

@@ -147,8 +147,14 @@ Do not add to these.
 - `rescope()` runs on a profile switch. New in-memory data about an account must be cleared there.
   `MediaPlaylistWatch.accountLeaves()` first files the stops it was waiting with under the old
   account, which gets them when its profile is back.
-- A report belongs to the account in use when it was made (`From` in `ServerWatch`). If the profile changes
+- A report belongs to the account in use when it was made (`Account` in `ServerWatch`). If the profile changes
   before it is sent, a stop or a mark is held for the old account and "playing" is dropped.
+- When a sign-in ends, everything unsent for it is let go, on its way or held, and never reaches the
+  next person on the same server. The same person signing in again starts clean too. Every place that
+  ends or replaces a sign-in calls `accountEnds(_:)` in the manager before it changes anything. A renewed
+  token for the same Emby or Jellyfin user, or a server that is only away, ends nothing. The player of a
+  server's title reports as `watchAccount`, taken when it opened. A playlist title still playing is looked
+  up again and told to whoever is signed in from then on.
 - A locked Keychain reads as no secret. It is not a sign-out: never delete or overwrite because a
   secret could not be read (`applyToAllProfiles`, `SharedSetup.signOutPart`).
 - Emby and Jellyfin are not told of a sign-out: other profiles and devices may hold a copy of the

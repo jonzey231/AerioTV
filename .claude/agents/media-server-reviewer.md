@@ -43,7 +43,8 @@ answer; each poster or row waiting out a timeout; an error without Retry; a sile
 
 **A profile or account that changes.** State not cleared in `rescope()` or kept in another singleton;
 no `scope` or `serverTurns` check after an `await`; a delayed task that reports to whoever is active
-later. Trace: profile A asks, B becomes active, A's answer lands. A locked Keychain read as a sign-out.
+later. Trace: profile A asks, B becomes active, A's answer lands; and A stops a title, signs out, B signs in
+to the same server, A's report fails. A locked Keychain read as a sign-out.
 
 **Watch state.** A play that ends without "stopped" or leaves a conversion running (closed early,
 failed, quality changed, app closed); only one side moved; a progress row under a server id;

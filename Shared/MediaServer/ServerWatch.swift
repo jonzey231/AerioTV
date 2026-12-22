@@ -41,9 +41,10 @@ struct WatchedTitle: Sendable, Equatable {
 /// "stopped" and leave the server showing the title as playing. A stop or a mark a server did not
 /// take is kept and sent later. The rules are the Android app's (core/media/MediaServerWatch.kt).
 ///
-/// Every report belongs to the account in use when it was made (`From`). When the profile changes
+/// Every report belongs to the account in use when it was made (`Account`). When the profile changes
 /// before it is sent, it is never sent to the next one's account: a stop or a mark is held for the
-/// account it was made for.
+/// account it was made for. When that account's sign-in ends (`accountEnded`), what was not sent
+/// yet is let go: the next person can sign in to the same server, where its titles have the same keys.
 @MainActor
 final class ServerWatch {
     /// What this needs from the app.
@@ -60,19 +61,22 @@ final class ServerWatch {
         var amend: @MainActor (_ owner: String, _ change: ([PendingReports.Report]) -> [PendingReports.Report]) -> Void = { _, _ in }
     }
 
-    private struct Copy: Sendable {
+    fileprivate struct Copy: Sendable {
         let key: String
         let durationMs: Int64
         let checksLength: Bool
     }
 
-    /// The account a report was made for, and what was known of its servers then.
-    private struct From: Sendable {
-        let owner: String
-        let library: MultiServerLibrary
-        let serverIds: [String: String]
+    /// The account a report was made for, and what was known of its servers then. A player keeps the
+    /// one it started with (`accountNow`).
+    struct Account: Sendable {
+        fileprivate let owner: String
+        fileprivate let library: MultiServerLibrary
+        fileprivate let serverIds: [String: String]
         /// The other servers' copies already found, when the title is playing.
-        let known: [Copy]?
+        fileprivate let known: [Copy]?
+        /// How many sign-ins had ended by then.
+        fileprivate let ends: [String: Int]
     }
 
     private let host: Host
@@ -86,6 +90,8 @@ final class ServerWatch {
     private var nextId = 0
     /// Other servers' copies of what is playing now, looked up once per playback.
     private var others: [String: [Copy]] = [:]
+    /// How often a sign-in ended, by kind of server and owner.
+    private var ends: [String: Int] = [:]
 
     init(_ host: Host) { self.host = host }
 
@@ -97,28 +103,76 @@ final class ServerWatch {
         others = [:]
     }
 
-    private func from(_ key: String? = nil) -> From {
-        From(owner: owner, library: host.library(), serverIds: host.serverIds(), known: key.flatMap { others[$0] })
+    /// A sign-in ended: signed out of, or another account or server took its place. Nothing made for
+    /// it is sent or held any more. `owner` when it is not the one in use now.
+    func accountEnded(_ kind: ServerKind, owner of: String? = nil) {
+        let owner = of ?? self.owner
+        ends[Self.endKey(kind, owner), default: 0] += 1
+        guard owner == self.owner else {
+            host.amend(owner) { held in held.filter { !Self.isOf([kind], $0.ratingKey) } }
+            return
+        }
+        others = [:]
+        keepOnly(pending.filter { !Self.isOf([kind], $0.ratingKey) })
     }
 
-    private func isCurrent(_ from: From) -> Bool { from.owner == owner }
+    private nonisolated static func endKey(_ kind: ServerKind, _ owner: String) -> String { kind.id + "|" + owner }
+
+    /// Whether a title is on a server of one of these kinds.
+    private nonisolated static func isOf(_ kinds: Set<ServerKind>, _ key: String) -> Bool {
+        ServerKind.ofTag(ServerRef.tag(of: key)).map(kinds.contains) ?? false
+    }
+
+    /// The kinds of server whose sign-in ended since the report was made.
+    private func ended(_ from: Account) -> Set<ServerKind> {
+        Set(ServerKind.allCases.filter {
+            let key = Self.endKey($0, from.owner)
+            return ends[key, default: 0] != from.ends[key, default: 0]
+        })
+    }
+
+    /// The account in use now, for a playback to report as until it ends.
+    func accountNow() -> Account { from() }
+
+    private func from(_ key: String? = nil) -> Account {
+        Account(owner: owner, library: host.library(), serverIds: host.serverIds(), known: key.flatMap { others[$0] }, ends: ends)
+    }
+
+    /// The account a playback started with. While it is still signed in, what is known of its servers is
+    /// read anew; another server signed in to as someone else since is still not told.
+    private func from(_ key: String, as account: Account?) -> Account {
+        let now = from(key)
+        guard let account else { return now }
+        guard isCurrent(account), !Self.isOf(ended(account), key) else { return account }
+        return Account(owner: now.owner, library: now.library, serverIds: now.serverIds, known: now.known, ends: account.ends)
+    }
+
+    private func isCurrent(_ from: Account) -> Bool { from.owner == owner }
+
+    /// The same owner with the same sign-ins: what is known now is still about the report's servers.
+    private func isSame(_ from: Account) -> Bool { isCurrent(from) && ended(from).isEmpty }
+
+    private func isOpen(_ tag: String, _ from: Account) -> Bool {
+        isCurrent(from) && !(ServerKind.ofTag(tag).map(ended(from).contains) ?? false)
+    }
 
     /// The session for a server's tag, or nil when it does not answer or belongs to another account by now.
-    private func reach(_ tag: String, _ from: From) async -> TaggedSession? {
-        guard isCurrent(from) else { return nil }
+    private func reach(_ tag: String, _ from: Account) async -> TaggedSession? {
+        guard isOpen(tag, from) else { return nil }
         let found = await host.session(tag)
-        return isCurrent(from) ? found : nil
+        return isOpen(tag, from) ? found : nil
     }
 
     /// `state` is "playing", "paused" or "stopped". The report takes its place in line before this returns.
+    /// `account` is the one the playback started with; nil for the one in use now.
     @discardableResult
-    func report(_ title: WatchedTitle, state: String, positionMs: Int64, durationMs: Int64) -> Task<Void, Never> {
+    func report(_ title: WatchedTitle, state: String, positionMs: Int64, durationMs: Int64, as account: Account? = nil) -> Task<Void, Never> {
         let number = (reports[title.key] ?? 0) + 1
         reports[title.key] = number
-        let from = self.from(title.key)
+        let from = self.from(title.key, as: account)
         return line(title.key) { [weak self] in
             guard let self else { return }
-            if state != "stopped" && (self.reports[title.key] != number || !self.isCurrent(from)) { return }
+            if state != "stopped" && (self.reports[title.key] != number || !self.isOpen(ServerRef.tag(of: title.key), from)) { return }
             await self.send(title, state: state, positionMs: positionMs, durationMs: durationMs, from)
         }
     }
@@ -173,8 +227,8 @@ final class ServerWatch {
 
     /// The servers' copies of these episodes that are not yet as they should be. An episode's own
     /// copy is told even when its server does not list it now, so that one can be held.
-    private func unlike(_ titles: [WatchedTitle], watched: Bool, _ from: From) async -> [Copy] {
-        let library = isCurrent(from) ? host.library() : from.library
+    private func unlike(_ titles: [WatchedTitle], watched: Bool, _ from: Account) async -> [Copy] {
+        let library = isSame(from) ? host.library() : from.library
         var lists: [String: [ServerItem]] = [:]
         for show in Set(titles.compactMap { $0.episode?.showKey }) {
             let shows = Set([show] + library.others(of: show, isMovie: false).map(\.ratingKey))
@@ -229,7 +283,7 @@ final class ServerWatch {
         return task
     }
 
-    private func send(_ title: WatchedTitle, state: String, positionMs: Int64, durationMs: Int64, _ from: From) async {
+    private func send(_ title: WatchedTitle, state: String, positionMs: Int64, durationMs: Int64, _ from: Account) async {
         let stopped = state == "stopped"
         let watched = stopped && WatchRules.isWatched(positionMs: positionMs, durationMs: durationMs)
         let all = await copies(title, remember: true, from)
@@ -257,7 +311,7 @@ final class ServerWatch {
     }
 
     /// Tells every copy's server at once. A server that does not answer holds up none of the others.
-    private func tell(_ copies: [Copy], _ from: From, _ say: @escaping @Sendable (Copy, TaggedSession) async -> Bool) async -> [(Copy, Bool)] {
+    private func tell(_ copies: [Copy], _ from: Account, _ say: @escaping @Sendable (Copy, TaggedSession) async -> Bool) async -> [(Copy, Bool)] {
         await withTaskGroup(of: (Copy, Bool).self) { group in
             for copy in copies {
                 group.addTask {
@@ -273,15 +327,15 @@ final class ServerWatch {
 
     /// The title's own copy, then every other server's. Only a playback remembers them, until its
     /// stop: a mark made from a title's page has no end that would let go of them again.
-    private func copies(_ title: WatchedTitle, remember: Bool, _ from: From) async -> [Copy] {
+    private func copies(_ title: WatchedTitle, remember: Bool, _ from: Account) async -> [Copy] {
         let own = Copy(key: title.key, durationMs: title.durationMs, checksLength: title.checksLength)
-        let library = isCurrent(from) ? host.library() : from.library
+        let library = isSame(from) ? host.library() : from.library
         guard library.servers.count > 1 else { return [own] }
-        if let known = isCurrent(from) ? others[title.key] : from.known { return [own] + known }
+        if let known = isSame(from) ? others[title.key] : from.known { return [own] + known }
         guard let episode = title.episode else {
             let found = library.others(of: title.key, isMovie: true)
                 .map { Copy(key: $0.ratingKey, durationMs: $0.durationMs, checksLength: true) }
-            if remember && isCurrent(from) { others[title.key] = found }
+            if remember && isSame(from) { others[title.key] = found }
             return [own] + found
         }
         let shows = library.others(of: episode.showKey, isMovie: false).map(\.ratingKey)
@@ -300,16 +354,19 @@ final class ServerWatch {
         }
         let found = answers.compactMap(\.copy)
         // A server that did not answer is asked again with the next report.
-        if remember && isCurrent(from) && answers.allSatisfy(\.answered) { others[title.key] = found }
+        if remember && isSame(from) && answers.allSatisfy(\.answered) { others[title.key] = found }
         return [own] + found
     }
 
     // MARK: Reports held for later
 
     /// The ids reports are filed under: what is signed in now, or what was for another account.
-    private func ids(_ from: From) -> [String: String] { isCurrent(from) ? host.serverIds() : from.serverIds }
+    private func ids(_ from: Account) -> [String: String] { isCurrent(from) ? host.serverIds() : from.serverIds }
 
-    private func hold(_ reports: [PendingReports.Report], _ from: From) {
+    private func hold(_ made: [PendingReports.Report], _ from: Account) {
+        // Nothing is kept for an account that signed out meanwhile.
+        let gone = ended(from)
+        let reports = made.filter { !Self.isOf(gone, $0.ratingKey) }
         guard !reports.isEmpty else { return }
         guard isCurrent(from) else {
             host.amend(from.owner) { reports.reduce($0, PendingReports.add) }
@@ -319,14 +376,14 @@ final class ServerWatch {
         host.save(pending)
     }
 
-    private func keep(_ key: String, _ positionMs: Int64, _ durationMs: Int64, watched: Bool?, _ from: From) {
+    private func keep(_ key: String, _ positionMs: Int64, _ durationMs: Int64, watched: Bool?, _ from: Account) {
         guard let serverId = ids(from)[ServerRef.tag(of: key)] else { return }
         hold([PendingReports.Report(serverId: serverId, ratingKey: key, positionMs: positionMs, durationMs: durationMs,
                                     watched: watched, atMs: host.nowMs())], from)
     }
 
     /// Several marks held at once, saved once.
-    private func keep(_ copies: [Copy], watched: Bool, _ from: From) {
+    private func keep(_ copies: [Copy], watched: Bool, _ from: Account) {
         let ids = self.ids(from)
         let now = host.nowMs()
         hold(copies.compactMap { copy in
@@ -336,14 +393,19 @@ final class ServerWatch {
         }, from)
     }
 
-    private func release(_ key: String, _ from: From) { drop(from) { $0.ratingKey == key } }
+    private func release(_ key: String, _ from: Account) { drop(from) { $0.ratingKey == key } }
 
-    private func drop(_ from: From, _ gone: (PendingReports.Report) -> Bool) {
+    private func drop(_ from: Account, _ gone: (PendingReports.Report) -> Bool) {
+        // What the next account holds is not this one's to let go.
+        let left = ended(from)
         guard isCurrent(from) else {
-            host.amend(from.owner) { held in held.filter { !gone($0) } }
+            host.amend(from.owner) { held in held.filter { Self.isOf(left, $0.ratingKey) || !gone($0) } }
             return
         }
-        let left = pending.filter { !gone($0) }
+        keepOnly(pending.filter { Self.isOf(left, $0.ratingKey) || !gone($0) })
+    }
+
+    private func keepOnly(_ left: [PendingReports.Report]) {
         guard left.count != pending.count else { return }
         pending = left
         host.save(left)

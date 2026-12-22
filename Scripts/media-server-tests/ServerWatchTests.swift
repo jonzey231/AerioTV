@@ -99,8 +99,124 @@ import Foundation
     check(two.saved.isEmpty, "the next profile's own are left alone")
 }
 
+/// Someone signs out while their updates are on their way or held, and the next person signs in to
+/// the same server: its titles have the same keys, and none of those updates may reach them.
+@MainActor private func signOutTests(_ kind: ServerKind) async {
+    let minute: Int64 = 60_000
+    let plex = kind == .plex, tag = plex ? "plex" : "\(kind.id)-a1", id = plex ? "srv" : tag
+    let name = kind.label
+    func key(_ n: String) -> String { ServerRef.global(tag: tag, n) }
+    let film = WatchedTitle(aMovie(key("1"), tmdb: "5")), other = WatchedTitle(aMovie(key("2"), tmdb: "6"))
+    func server(_ delay: @escaping @Sendable (String) async -> Void = { _ in }) -> FakeServer {
+        FakeServer(kind, id: id, movies: [aMovie("1", tmdb: "5"), aMovie("2", tmdb: "6")], delay: delay)
+    }
+
+    // Held while the server was away.
+    let calm = server()
+    let held = await WatchRig([calm])
+    held.unreachable = [tag]
+    await held.watch.report(film, state: "stopped", positionMs: 5, durationMs: 100 * minute).value
+    await held.watch.mark(other, watched: true).value
+    eq(held.watch.pending.count, 2, "\(name): held while the server is away")
+    held.watch.accountEnded(kind)
+    eq(held.saved.last, [], "\(name): let go with the sign-in, and saved so")
+    held.unreachable = []
+    await held.watch.sendPending { _ in 0 }
+    eq(calm.calls, [], "\(name): the next person's account hears nothing of it")
+    await held.watch.report(film, state: "stopped", positionMs: 6, durationMs: 100 * minute).value
+    eq(calm.calls, ["stopped 1 6"], "\(name): and their own is sent")
+
+    // On its way when they sign out; the rest waits behind it.
+    let gate = Gate(2), asked = Counter()
+    let slow = server { if $0 == "stopped 1 7" { asked.bump(); await gate.arrive() } }
+    let rig = await WatchRig([slow])
+    slow.setSilent(true)
+    let first = rig.watch.report(film, state: "stopped", positionMs: 7, durationMs: 100 * minute)
+    for _ in 0..<2_000 where asked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
+    let late = [rig.watch.report(film, state: "stopped", positionMs: 8, durationMs: 100 * minute), rig.watch.mark(film, watched: true)]
+    rig.watch.accountEnded(kind)
+    await gate.arrive()
+    for task in [first] + late { await task.value }
+    eq(slow.calls, ["stopped 1 7"], "\(name): what waited is not sent")
+    check(rig.watch.pending.isEmpty && rig.saved.isEmpty, "\(name): and nothing is held for the next person")
+
+    // The sign-out comes while the server is being reached.
+    slow.setSilent(false); slow.clearCalls()
+    rig.reaching = { rig.watch.accountEnded(kind) }
+    await rig.watch.report(film, state: "stopped", positionMs: 9, durationMs: 100 * minute).value
+    check(slow.calls.isEmpty && rig.watch.pending.isEmpty, "\(name): nor sent once the server answers")
+    rig.reaching = {}
+
+    // A title still open in the player when its account signs out.
+    let account = rig.watch.accountNow()
+    await rig.watch.report(film, state: "playing", positionMs: 10, durationMs: 100 * minute, as: account).value
+    rig.watch.accountEnded(kind)
+    await rig.watch.report(film, state: "playing", positionMs: 11, durationMs: 100 * minute, as: account).value
+    await rig.watch.report(film, state: "stopped", positionMs: 12, durationMs: 100 * minute, as: account).value
+    check(slow.calls == ["playing 1 10"] && rig.watch.pending.isEmpty, "\(name): the player reports for no one else")
+
+    // One that got through does not let go of what the next person holds.
+    let door = Gate(2), knocked = Counter()
+    let busy = server { if $0 == "stopped 1 13" { knocked.bump(); await door.arrive() } }
+    let two = await WatchRig([busy])
+    let sending = two.watch.report(film, state: "stopped", positionMs: 13, durationMs: 100 * minute)
+    for _ in 0..<2_000 where knocked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
+    two.watch.accountEnded(kind)
+    let theirs = PendingReports.Report(serverId: id, ratingKey: film.key, positionMs: 1, durationMs: 1, watched: nil, atMs: two.now)
+    two.watch.reset(pending: [theirs])
+    await door.arrive()
+    await sending.value
+    eq(two.watch.pending, [theirs], "\(name): the next person's own stays held")
+
+    // Another profile's sign-in is replaced while this one is in use.
+    two.heldFor["@prof:b"] = [theirs]
+    two.watch.accountEnded(kind, owner: "@prof:b")
+    check(two.heldFor["@prof:b"] == [] && two.watch.pending == [theirs], "\(name): only that profile's are let go")
+}
+
+/// Signing out of one server leaves what is held for, and told to, the others.
+@MainActor private func oneOfTwoSignOutTests() async {
+    let minute: Int64 = 60_000
+    let gate = Gate(2), asked = Counter()
+    let plex = FakeServer(movies: [aMovie("1", tmdb: "5")], delay: { if $0 == "playing 1 1" { asked.bump(); await gate.arrive() } })
+    let emby = FakeServer(.emby, id: "emby-a1", movies: [aMovie("50", tmdb: "5"), aMovie("51", tmdb: "6")])
+    let rig = await WatchRig([plex, emby])
+    let film = WatchedTitle(aMovie("1", tmdb: "5"))
+    rig.unreachable = ["plex", "emby-a1"]
+    await rig.watch.mark(film, watched: true).value
+    eq(rig.watch.pending.count, 2, "held for both")
+    rig.watch.accountEnded(.plex)
+    eq(rig.watch.pending.map(\.ratingKey), ["emby-a1:50"], "the other server's stays held")
+
+    // A title open in the player on Plex while Emby is signed in to as someone else.
+    rig.unreachable = []
+    rig.watch.reset(pending: [])
+    let account = rig.watch.accountNow()
+    rig.watch.accountEnded(.emby)
+    emby.clearCalls()
+    await rig.watch.report(film, state: "playing", positionMs: 3, durationMs: 100 * minute, as: account).value
+    await rig.watch.report(film, state: "stopped", positionMs: 4, durationMs: 100 * minute, as: account).value
+    eq(plex.calls.suffix(2), ["playing 1 3", "stopped 1 4"], "Plex is still told")
+    check(emby.calls.isEmpty && rig.watch.pending.isEmpty, "the next person on Emby is not")
+
+    // Plex's key 1 is another title once another server takes its place: its copy on Emby is not told.
+    rig.unreachable = []
+    rig.watch.reset(pending: [])
+    let playing = rig.watch.report(film, state: "playing", positionMs: 1, durationMs: 100 * minute)
+    for _ in 0..<2_000 where asked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
+    let stop = rig.watch.report(film, state: "stopped", positionMs: 2, durationMs: 100 * minute)
+    rig.watch.accountEnded(.plex)
+    rig.library = await libraryOf([FakeServer(movies: [aMovie("1", tmdb: "6")]), emby])
+    await gate.arrive()
+    await playing.value; await stop.value
+    check(!plex.calls.contains("stopped 1 2"), "Plex, signed out of, is not told")
+    check(emby.calls.contains("stopped 50 2") && !emby.calls.contains { $0.contains(" 51") }, "Emby still is, of the title that played")
+}
+
 @MainActor func serverWatchTests() async {
     await profileSwitchTests()
+    for kind in ServerKind.allCases { await signOutTests(kind) }
+    await oneOfTwoSignOutTests()
     let minute: Int64 = 60_000
 
     // MARK: One server costs exactly what it did

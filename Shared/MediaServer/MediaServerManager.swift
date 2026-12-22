@@ -228,6 +228,16 @@ final class MediaServerManager: ObservableObject {
             MediaScope.suffix(perProfile: true, token: $0.isDefault ? "" : $0.id)
         }
         for suffix in suffixes where suffix != scope {
+            let theirs = defaults.data(forKey: Self.configKey + suffix)
+                .flatMap { try? JSONDecoder().decode(MediaServerConfig.self, from: $0) } ?? MediaServerConfig()
+            if theirs.plexServerId != copy.plexServerId
+                || KeychainHelper.load(key: MediaServerSecretKey.plexAccount + suffix) != plexAccountToken {
+                watch.accountEnded(.plex, owner: suffix)
+            }
+            for kind in ServerKind.userKinds
+            where theirs[kind].serverId != copy[kind].serverId || theirs[kind].userId != copy[kind].userId {
+                watch.accountEnded(kind, owner: suffix)
+            }
             defaults.set(data, forKey: Self.configKey + suffix)
             for key in secrets {
                 if let value = KeychainHelper.load(key: scoped(key)) { _ = KeychainHelper.save(value, for: key + suffix) }
@@ -470,6 +480,13 @@ final class MediaServerManager: ObservableObject {
         let left = change(held)
         if left != held { defaults.set(PendingReports.encode(left), forKey: Self.pendingKey + owner) }
     }
+    /// The sign-in to this kind of server is about to end or be replaced: what was not sent for it is
+    /// let go, never sent for whoever signs in next. Called before anything of it is changed.
+    private func accountEnds(_ kind: ServerKind) {
+        MediaPlaylistWatch.shared.accountLeaves(kind)
+        watch.accountEnded(kind)
+    }
+
     /// The board as it stands. A title dismissed once and asked for again is no longer dismissed
     /// (RequestRules.update), so its arrival is announced; dismissing writes the board itself.
     private func saveBoard() {
@@ -531,6 +548,12 @@ final class MediaServerManager: ObservableObject {
         let account = await plexClient.account(token: token)
         // Left, or another profile took over, while plex.tv answered.
         guard !Task.isCancelled, scope == profile else { return }
+        // Another account over the one here: that one's server, and its token, are not this person's.
+        if let before = plexAccountToken, before != token {
+            signOutPlexQuietly(at: config.plexChangedAt)
+        } else if plexAccountToken == nil {
+            accountEnds(.plex)
+        }
         _ = KeychainHelper.save(token, for: scoped(MediaServerSecretKey.plexAccount))
         plexWatch = []
         plexWatchLoaded = false
@@ -562,6 +585,8 @@ final class MediaServerManager: ObservableObject {
     func chooseServer(_ server: PlexServer, stamp: Int64? = nil, shared: Bool = false) async {
         let profile = scope
         serversToPick = []
+        // Another server's titles have other keys, or the same key for another title.
+        if config.plexServerId != server.id { accountEnds(.plex) }
         keepServerToken(server.accessToken)
         let at = stamp ?? stampAfter(config.plexChangedAt)
         update {
@@ -586,6 +611,7 @@ final class MediaServerManager: ObservableObject {
 
     func signOutPlex() {
         cancelPlexSignIn()
+        accountEnds(.plex)
         // A request server signed in to with another server stays.
         let keepsSeerr = config.seerrURL != nil && !config.seerrViaPlex
         if !keepsSeerr { disconnectSeerr(record: false) }
@@ -609,8 +635,8 @@ final class MediaServerManager: ObservableObject {
         guard let token = plexAccountToken else { return }
         let profile = scope
         let servers = await plexClient.servers(token: token)
-        // Another profile took over while plex.tv answered: these are not its servers.
-        guard scope == profile else { return }
+        // Another profile or account took over while plex.tv answered: these are not its servers.
+        guard scope == profile, plexAccountToken == token else { return }
         guard let servers else {
             message = "Plex's server list could not be read. Try again."
             return
@@ -665,6 +691,7 @@ final class MediaServerManager: ObservableObject {
     /// Keeps a sign-in. Makes no request: the server is asked when a screen next needs it.
     private func adopt(_ kind: ServerKind, _ server: UserServer, _ signIn: UserSignIn, libraries: [String]?, stamp: Int64) {
         let before = self.tag(kind)
+        if config[kind].serverId != signIn.serverId || config[kind].userId != signIn.userId { accountEnds(kind) }
         _ = KeychainHelper.save(signIn.token, for: scoped(MediaServerSecretKey.token(kind)))
         _ = KeychainHelper.save(server.address, for: scoped(MediaServerSecretKey.address(kind)))
         forgetConnection(kind)
@@ -691,6 +718,7 @@ final class MediaServerManager: ObservableObject {
     private func signOut(_ kind: ServerKind, stamp: Int64, record: Bool) {
         // The request server signed in to with this account goes too. The server itself is not told:
         // Jellyfin would end the copies of the sign-in on other devices and profiles.
+        accountEnds(kind)
         let takesSeerr = config.seerrVia(kind)
         if takesSeerr { disconnectSeerr(record: false) }
         let tag = self.tag(kind)
@@ -839,7 +867,7 @@ final class MediaServerManager: ObservableObject {
         guard let token = plexAccountToken, let servers = await client.servers(token: token),
               let fresh = servers.first(where: { $0.id == server.id }), fresh.connections != server.connections,
               let found = await client.connect(fresh) else { return nil }
-        guard scope == profile, config.plexServerId == server.id else { return nil }
+        guard scope == profile, config.plexServerId == server.id, plexAccountToken == token else { return nil }
         // Kept without a stamp: the same server at new addresses is no change of setup.
         keepServerToken(fresh.accessToken)
         update { $0.plexConnections = fresh.connections }
@@ -1087,12 +1115,17 @@ final class MediaServerManager: ObservableObject {
 
     /// Tells every server that has the title where this account is. The report takes its place in
     /// line at once, so call it as things happen. One that fails is kept and sent later (newest per title).
-    func report(_ title: WatchedTitle, state: String, positionMs: Int64, durationMs: Int64) {
-        guard setUpTags.contains(ServerRef.tag(of: title.key)) else { return }
-        let sent = watch.report(title, state: state, positionMs: positionMs, durationMs: durationMs)
+    /// `account`: the one a playback started with (`watchAccount`), so nothing goes to the next one's.
+    func report(_ title: WatchedTitle, state: String, positionMs: Int64, durationMs: Int64, as account: ServerWatch.Account? = nil) {
+        // One a player started with may be another profile's by now, whose servers are not set up here.
+        guard account != nil || setUpTags.contains(ServerRef.tag(of: title.key)) else { return }
+        let sent = watch.report(title, state: state, positionMs: positionMs, durationMs: durationMs, as: account)
         guard state == "stopped" else { return }
         Task { await sent.value; await self.refreshContinue() }
     }
+
+    /// The account in use now, for a player to report as until it closes.
+    var watchAccount: ServerWatch.Account { watch.accountNow() }
 
     func markWatched(_ title: WatchedTitle, watched: Bool) async {
         guard setUpTags.contains(ServerRef.tag(of: title.key)) else { return }
@@ -1752,9 +1785,9 @@ final class MediaServerManager: ObservableObject {
             }
         }
         // The profile may have been switched while Plex was answering.
-        guard scope == profile else { return SyncReceived(tryAgain: true) }
+        guard scope == profile, plexAccountToken == token else { return SyncReceived(tryAgain: true) }
         if changed {
-            if token != nil { signOutPlexQuietly(at: remoteAt) }
+            if token != nil { signOutPlexQuietly(at: remoteAt) } else { accountEnds(.plex) }
             _ = KeychainHelper.save(account.token, for: scoped(MediaServerSecretKey.plexAccount))
             update {
                 $0.plexAccountName = account.name
@@ -1945,7 +1978,7 @@ final class MediaServerManager: ObservableObject {
         if config.plexServerId != wanted.serverId {
             let profile = scope
             let list = await plexClient.serverList(token: token)
-            guard scope == profile else { return false }
+            guard scope == profile, plexAccountToken == token else { return false }
             // No answer is tried again; a refused token is not, it waits for a new sign-in.
             guard case .servers(let servers) = list else { return list == .refused }
             // Only a server this account can see is taken. It keeps its time: it is no change made here.
@@ -2003,6 +2036,7 @@ final class MediaServerManager: ObservableObject {
     /// `stamp`: when the sign-out was made, on whichever device. Never 0: an older sign-in from
     /// elsewhere would then come back.
     private func signOutPlexQuietly(at stamp: Int64) {
+        accountEnds(.plex)
         let keepsSeerr = config.seerrURL != nil && !config.seerrViaPlex
         if !keepsSeerr { disconnectSeerr(record: false) }
         _ = KeychainHelper.delete(scoped(MediaServerSecretKey.plexAccount))
@@ -2015,6 +2049,7 @@ final class MediaServerManager: ObservableObject {
         resetLink()
         plexWatch = []
         plexWatchLoaded = false
+        serversToPick = []
         forgetTitles(of: ServerRef.plexTag)
     }
 }

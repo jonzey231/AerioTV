@@ -30,6 +30,8 @@ older feature: do not copy from it.
 - After every `await`, check the profile and server are still the same (`scope`, `serverTurns`,
   `profileSwitches`). New in-memory account data is cleared in `rescope()`. Another profile's data
   must never show, and never be reported to this one's account.
+- Code that ends or replaces a sign-in calls `accountEnds(_:)` first, so an unsent watch update never
+  goes to the next person on that server.
 - An unreadable Keychain is not a sign-out. Never delete because a secret could not be read.
 - Watching either copy moves both, and every play button of a show names one episode: pass the
   playlist's next episode to `PlexNextEpisode.pick(_:playlist:)`. Never write a progress row under a

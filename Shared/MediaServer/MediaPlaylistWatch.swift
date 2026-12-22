@@ -94,19 +94,22 @@ final class MediaPlaylistWatch: ObservableObject {
 
     /// The account in use is about to change to another profile's, while the last one is still in
     /// use: where a title was left is held for it as stopped, and nothing found on its servers stays.
-    func accountLeaves() {
+    /// `kind` when only the sign-in to that kind of server ends: what is known of the others stays.
+    func accountLeaves(_ kind: ServerKind? = nil) {
         turn += 1
         for stop in stops.values {
             stop.task.cancel()
             manager.report(stop.title, state: "stopped", positionMs: stop.positionMs, durationMs: stop.durationMs)
         }
+        let stays: (String) -> Bool = { key in kind != nil && ServerKind.ofTag(ServerRef.tag(of: key)) != kind }
         stops = [:]
-        targets = [:]
-        movieLinks = [:]
+        targets = targets.filter { stays($0.value.ratingKey) }
+        movieLinks = movieLinks.filter { stays($0.value) }
         unknown = ServerMisses()
         notOnServers = ServerMisses()
         looking = [:]
-        if !episodes.isEmpty { episodes = [:] }
+        let kept = episodes.filter { stays($0.value.ratingKey) }
+        if kept.count != episodes.count { episodes = kept }
     }
 
     // MARK: Linking a playlist title to the server's copy
