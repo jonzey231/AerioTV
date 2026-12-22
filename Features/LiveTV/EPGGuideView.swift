@@ -4751,6 +4751,12 @@ final class GuideStore: ObservableObject {
             let mergedIsPremiere = existing.isPremiere || prog.isPremiere
             let mergedIsFinale = existing.isFinale || prog.isFinale
             let mergedIsRepeat = existing.isRepeat || prog.isRepeat
+            // Artwork: keep what the slot has, else take the new one. Leaving
+            // it out of the rebuild below dropped it whenever any other field
+            // changed.
+            let mergedPosterURL = (existing.posterURL ?? "").isEmpty
+                ? prog.posterURL
+                : existing.posterURL
             let needsUpdate = mergedDescription != existing.description
                 || mergedCategory != existing.category
                 || mergedProgramID != existing.programID
@@ -4762,6 +4768,7 @@ final class GuideStore: ObservableObject {
                 || mergedIsPremiere != existing.isPremiere
                 || mergedIsFinale != existing.isFinale
                 || mergedIsRepeat != existing.isRepeat
+                || mergedPosterURL != existing.posterURL
             if needsUpdate {
                 list[idx] = GuideProgram(
                     channelID: existing.channelID,
@@ -4778,7 +4785,8 @@ final class GuideStore: ObservableObject {
                     isLiveBroadcast: mergedIsLiveBroadcast,
                     isPremiere: mergedIsPremiere,
                     isFinale: mergedIsFinale,
-                    isRepeat: mergedIsRepeat
+                    isRepeat: mergedIsRepeat,
+                    posterURL: mergedPosterURL
                 )
                 dict[channelID] = list
             }
@@ -4846,7 +4854,7 @@ final class GuideStore: ObservableObject {
                     cacheKey = "x_\(baseURL)_\(ref.id)"
                 case .m3uPlaylist:
                     guard !tvgID.isEmpty else { continue }
-                    cacheKey = "m3u_\(tvgID)"
+                    cacheKey = EPGCache.m3uKey(tvgID)
                 }
                 guard let progs = snapshot[ref.id], !progs.isEmpty else { continue }
                 let entries = progs

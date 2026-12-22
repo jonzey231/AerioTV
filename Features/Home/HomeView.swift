@@ -3296,10 +3296,12 @@ final class ChannelStore: ObservableObject {
         let programs = await epgFetch
         if !programs.isEmpty {
             let now = Date()
-            // Index all programs by channelID for fast lookup.
+            // Index all programs by channelID for fast lookup. In lower case,
+            // as the guide matches: a playlist and its feed often differ only
+            // in case, and the List view then showed nothing for the channel.
             var byChannel: [String: [ParsedEPGProgram]] = [:]
             for prog in programs {
-                byChannel[prog.channelID, default: []].append(prog)
+                byChannel[prog.channelID.lowercased(), default: []].append(prog)
             }
             // Pre-populate EPGCache with upcoming entries for each tvgID.
             for tvgID in byChannel.keys {
@@ -3316,13 +3318,13 @@ final class ChannelStore: ObservableObject {
                                  category: $0.category)
                     }
                 if !upcoming.isEmpty {
-                    await EPGCache.shared.set(upcoming, for: "m3u_\(tvgID)")
+                    await EPGCache.shared.set(upcoming, for: EPGCache.m3uKey(tvgID))
                 }
             }
             // Annotate each channel item with its current program.
             for idx in items.indices {
                 guard let tvgID = items[idx].tvgID,
-                      let progs = byChannel[tvgID] else { continue }
+                      let progs = byChannel[tvgID.lowercased()] else { continue }
                 if let current = progs.first(where: { $0.startTime <= now && $0.endTime > now }) {
                     items[idx].currentProgram             = current.title
                     items[idx].currentProgramDescription  = current.description

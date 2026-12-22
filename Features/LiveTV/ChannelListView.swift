@@ -11,6 +11,11 @@ actor EPGCache {
     private var cache: [String: Entry] = [:]
     private let ttl: TimeInterval = 1800  // 30 minutes, EPG loaded upfront on launch
 
+    /// Key for an M3U channel's schedule. A playlist and its XMLTV feed often
+    /// write one id in different case, so every reader and writer goes through
+    /// here, and ids match as they do in the guide (`GuideStore`).
+    static func m3uKey(_ tvgID: String) -> String { "m3u_" + tvgID.lowercased() }
+
     func get(_ key: String) -> [EPGEntry]? {
         guard let e = cache[key], Date().timeIntervalSince(e.fetchedAt) < ttl else { return nil }
         return e.programs
@@ -3710,7 +3715,7 @@ struct ChannelListView: View {
             // No EPG URL → no schedule data to fetch
             guard !epgURL.isEmpty else { return nil }
             guard let tvgID = item.tvgID, !tvgID.isEmpty else { return nil }
-            let cacheKey = "m3u_\(tvgID)"
+            let cacheKey = EPGCache.m3uKey(tvgID)
             return {
                 if let cached = await EPGCache.shared.get(cacheKey) { return cached }
                 // Cache miss, re-fetch and re-index the full XMLTV feed.
@@ -3719,7 +3724,7 @@ struct ChannelListView: View {
                 else { return [] }
                 let now = Date()
                 var byChannel: [String: [ParsedEPGProgram]] = [:]
-                for prog in programs { byChannel[prog.channelID, default: []].append(prog) }
+                for prog in programs { byChannel[prog.channelID.lowercased(), default: []].append(prog) }
                 // Repopulate cache for all channels in the feed.
                 for (channelID, progs) in byChannel {
                     let upcoming = progs
@@ -3741,7 +3746,7 @@ struct ChannelListView: View {
                                      isRepeat: $0.isRepeat)
                         }
                     if !upcoming.isEmpty {
-                        await EPGCache.shared.set(upcoming, for: "m3u_\(channelID)")
+                        await EPGCache.shared.set(upcoming, for: EPGCache.m3uKey(channelID))
                     }
                 }
                 return await EPGCache.shared.get(cacheKey) ?? []
