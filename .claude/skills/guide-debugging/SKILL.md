@@ -17,7 +17,8 @@ right in the server's own guide; Apple TV or iPhone; the log from the start of t
 | Seen | Likely cause | Look at |
 |---|---|---|
 | No programmes on some channels | No match: id differs, only a number, or EPG linked by the server to another id | `channelMatchKeys`, `mergeGridPrograms`, `fetchXMLTVFromURL` |
-| Right in Guide, missing in List | Other matching code in the channel load, which compares the id as written | `fetchM3U` in `Features/Home/HomeView.swift` |
+| Right in Guide, missing in List | Other matching code in the channel load: by tvg-id only, not by number | `fetchM3U` in `Features/Home/HomeView.swift` |
+| No artwork from an M3U or Xtream guide | The XMLTV reader does not read `icon`; only Dispatcharr's own guide gives it | `ParsedEPGProgram`, `posterURL` |
 | Another channel's programmes | Two channels with one tvg-id or number; Xtream id used without its server | `ChannelDisplayItem`, `serverID` on `EPGProgram` |
 | Programmes of the last playlist | Late answer kept after a switch | `displayedServerID`, `commitPrograms` |
 | Empty hours in the past or far ahead | Outside the days in memory, outside Guide Days, or a history limit for large lists | `ensureResidentRange`, `epgRetentionDays`, `largePlaylistChannels` |

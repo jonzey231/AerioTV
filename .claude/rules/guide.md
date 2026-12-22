@@ -13,8 +13,10 @@ paths:
   `stableChannelID(forStreamURL:)` works: saved and synced favorites hold its results. `rowKey` is for rows.
 - Channels can share a tvg-id, a number, or a group name. Map a key to a list, and never build a Dictionary
   with unique keys from server data.
-- The guide compares ids in lower case (`fetchM3U`, for the List view, does not). `channelMatchKeys` and
-  the merge code must accept the same keys.
+- The guide and the List view compare ids in lower case. `channelMatchKeys`, the merge code and `fetchM3U`
+  must accept the same keys; `EPGCache` keys for M3U are made only by `m3uKey`.
+- `mergeProgramInto` rebuilds a programme field by field. A new field of `GuideProgram` must be merged there
+  and in `needsUpdate`, or a duplicate loses it: artwork was lost this way.
 - All bulk changes to `GuideStore` programmes go through `commitPrograms`. It refuses an empty result over a
   full guide and results for another server. Build off the main thread, then publish as seldom as possible:
   one whole-map publish of 90,000 programmes held an Apple TV for about 3 seconds.
