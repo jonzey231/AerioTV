@@ -282,6 +282,12 @@ private func requestTests() {
     let board2 = ReadyBoard(waiting: ["tv:5"], ready: [], dismissed: [], notOnServerChecks: ["tv:5": 3])
     let roundTrip = try? JSONDecoder().decode(ReadyBoard.self, from: JSONEncoder().encode(board2))
     eq(roundTrip, board2, "the board round trips")
+    check(ServerTiles.wanted(serverConnected: true, hasViews: true, catalog: "a"), "a server's own titles are asked for")
+    check(!ServerTiles.wanted(serverConnected: false, hasViews: true, catalog: "a") && !ServerTiles.wanted(serverConnected: true, hasViews: false, catalog: "a"), "not without a server or its views")
+    check(!ServerTiles.wanted(serverConnected: true, hasViews: true, catalog: nil), "nor before the playlist's catalog is known")
+    check(ServerTiles.join(filtered: false, listed: "a", catalog: "a"), "they join the current list")
+    check(!ServerTiles.join(filtered: false, listed: nil, catalog: nil) && !ServerTiles.join(filtered: false, listed: "a", catalog: "b"), "not one still being built")
+    check(!ServerTiles.join(filtered: true, listed: "a", catalog: "a"), "nor a filtered one")
     eq(RequestPolling.maxNotOnServerChecks, 20, "checks before leaving a title alone")
     eq(RequestPolling.count(["movie:1": 4], requests: [open(1, .notOnServerYet), open(1, .notOnServerYet)]), ["movie:1": 5], "one count per check, not per request")
 }
