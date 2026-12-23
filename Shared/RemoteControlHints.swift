@@ -594,4 +594,36 @@ struct RemoteHintStrip: View {
         }
     }
 }
+/// The Live TV tab's hint strip with its side inset. The corner mini is 410
+/// wide, 40 from the trailing edge; the strip stays CENTERED and truncates
+/// instead of shifting (Logan 2026-09-11), so while the mini shares the
+/// strip's band its column is kept clear by padding BOTH sides equally.
+/// With Channel Preview on, the mini rides the banner's art below the strip
+/// and the strip keeps its full width (`GuideHintStripInset`): it reads the
+/// same art anchor the mini is placed from and measures its own bottom edge.
+struct GuideHintStripSlot: View {
+    let pairs: [RemoteHintPair]
+    let miniActive: Bool
+    @ObservedObject private var artAnchor = GuidePreviewArtAnchor.shared
+    @State private var stripBottom: CGFloat = 0
+
+    private var sideInset: CGFloat {
+        GuideHintStripInset.sideInset(
+            miniActive: miniActive,
+            miniTop: artAnchor.bottomAbs > 0
+                ? max(0, artAnchor.bottomAbs - GuideHintStripInset.miniHeight)
+                : nil,
+            stripBottom: stripBottom)
+    }
+
+    var body: some View {
+        RemoteHintStrip(pairs: pairs)
+            // Before the padding: the inset changes the line's width, never
+            // its bottom edge, so this cannot feed back.
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY.rounded() } action: { bottom in
+                if stripBottom != bottom { stripBottom = bottom }
+            }
+            .padding(.horizontal, sideInset)
+    }
+}
 #endif

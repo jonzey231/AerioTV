@@ -88,4 +88,21 @@ do {
     check(EpgBadgeStyle.corner < EpgBadgeStyle.chipHeight(textHeight: 8, padV: 0.5) / 2, "a chip, not a pill")
 }
 
+// MARK: - GuideHintStripInset: the hint strip beside or above the corner mini
+// (Android GuideHintStripWidthTest)
+
+do {
+    func inset(mini: Bool, top: CGFloat?, bottom: CGFloat = 140) -> CGFloat {
+        GuideHintStripInset.sideInset(miniActive: mini, miniTop: top, stripBottom: bottom)
+    }
+    check(inset(mini: false, top: nil) == 40, "no mini: the full row")
+    check(inset(mini: false, top: 87) == 40, "no mini, whatever was measured: the full row")
+    check(inset(mini: true, top: nil) == 462, "mini up, no banner: it shares the band, keep clear of it")
+    check(inset(mini: true, top: 87) == 462, "mini top above the strip's bottom: beside it")
+    check(inset(mini: true, top: 163) == 40, "mini below the strip (Channel Preview): the full row")
+    check(inset(mini: true, top: 140) == 40, "mini starting exactly at the strip's bottom: below it")
+    check(inset(mini: true, top: 163, bottom: 0) == 462, "strip not measured yet: keep clear")
+    check(GuideHintStripInset.besideMini == 410 + 40 + 12, "the reserve is the mini, its margin and some air")
+}
+
 if failures == 0 { print("ALL TESTS PASSED") } else { print("\(failures) FAILED"); exit(1) }

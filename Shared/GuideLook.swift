@@ -83,3 +83,35 @@ enum EpgBadgeStyle {
     /// A canvas chip's height for lettering `textHeight` tall.
     static func chipHeight(textHeight: CGFloat, padV: CGFloat) -> CGFloat { textHeight + 2 * padV }
 }
+
+/// The side inset of the Apple TV guide's remote hint strip.
+///
+/// The strip is one centered line in the band between the tab bar and the
+/// guide. With the corner mini player up it was always inset by the mini's
+/// reserve on both sides, so that a strip sharing the mini's band stays
+/// centered instead of running under it. But with Channel Preview on, the
+/// mini rides the banner's art and sits BELOW the strip, not beside it, and
+/// the mini adds hint pairs: the inset then cut the line off with half the
+/// row empty (2026-12-22, same fault as Android). The reserve now applies
+/// only while the mini really shares the strip's band.
+enum GuideHintStripInset {
+    /// Clear space kept at each end of the row.
+    static let clear: CGFloat = 40
+    /// The corner mini (410 wide, 40 from the trailing edge, 12 of air),
+    /// reserved on both sides so the strip stays centered.
+    static let besideMini: CGFloat = 462
+    /// The corner mini's height; its top is the banner art's bottom less this.
+    static let miniHeight: CGFloat = 231
+
+    /// - Parameters:
+    ///   - miniTop: the mini's top edge when it is known to follow the
+    ///     Channel Preview banner's art; nil when it is not (no banner),
+    ///     which is when the mini rises to the tab bar and shares the band.
+    ///   - stripBottom: the bottom edge of the strip's line in the same
+    ///     space; 0 while it is not measured yet.
+    static func sideInset(miniActive: Bool, miniTop: CGFloat?, stripBottom: CGFloat) -> CGFloat {
+        guard miniActive else { return clear }
+        guard let miniTop, stripBottom > 0 else { return besideMini }
+        return miniTop < stripBottom ? besideMini : clear
+    }
+}
