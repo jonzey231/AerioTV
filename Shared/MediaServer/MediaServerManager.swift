@@ -1133,11 +1133,21 @@ final class MediaServerManager: ObservableObject {
         await refreshContinue()
     }
 
-    /// A whole season's episodes, on every server that has them.
+    /// Several episodes of a show opened from a server, on every server that has them.
     func markWatched(_ titles: [WatchedTitle], watched: Bool) async {
         let known = titles.filter { setUpTags.contains(ServerRef.tag(of: $0.key)) }
         guard !known.isEmpty else { return }
         await watch.markAll(known, watched: watched).value
+        await refreshContinue()
+    }
+
+    /// A whole season of a playlist show: each server's copies that are not so already, every
+    /// server at once. One server's failure stops none of the others.
+    func markSeason(_ copies: [SeasonCopy], watched: Bool) async {
+        let tags = setUpTags
+        let mine = copies.filter { tags.contains(ServerRef.tag(of: $0.key)) }
+        guard !mine.isEmpty else { return }
+        await watch.markSeason(mine, watched: watched).value
         await refreshContinue()
     }
 

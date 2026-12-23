@@ -45,7 +45,7 @@ import Foundation
                             delay: { if $0 == "playing 1 1" { asked.bump(); await gate.arrive() } })
     let rig = await WatchRig([server])
     let film = WatchedTitle(aMovie("1", tmdb: "5")), other = WatchedTitle(aMovie("2", tmdb: "6"))
-    let season = (1...3).map { WatchedTitle(anEpisode("9\($0)", of: "9", 1, $0)) }
+    let season = (1...3).map { SeasonCopy(key: "9\($0)", durationMs: 100 * minute, positionMs: 0, watched: false) }
 
     let under = rig.watch.report(film, state: "playing", positionMs: 1, durationMs: 100 * minute)
     for _ in 0..<2_000 where asked.value == 0 { try? await Task.sleep(nanoseconds: 1_000_000) }
@@ -53,7 +53,7 @@ import Foundation
         rig.watch.report(film, state: "paused", positionMs: 2, durationMs: 100 * minute),
         rig.watch.report(film, state: "stopped", positionMs: 3, durationMs: 100 * minute),
         rig.watch.mark(other, watched: true),
-        rig.watch.markAll(season, watched: true),
+        rig.watch.markSeason(season, watched: true),
     ]
     rig.watch.reset(pending: [], owner: "@prof:b")
     rig.ids = [:]
@@ -364,7 +364,65 @@ import Foundation
     await held.watch.report(film, state: "stopped", positionMs: 30, durationMs: 100 * minute).value
     eq(held.watch.pending, [], "a server signed out of meanwhile holds nothing")
 
-    // MARK: A whole season
+    // MARK: A whole season, on every server that has it
+
+    // One server: the copies sent are exactly those the playlist listed and that server holds differently.
+    let solo = FakeServer(shows: [aShow("9", tmdb: "77")])
+    let alone = await WatchRig([solo])
+    let soloCopies = SeasonMarking.toSend([SeasonCopy(key: "91", durationMs: 40 * minute, positionMs: 0, watched: false),
+                                           SeasonCopy(key: "92", durationMs: 40 * minute, positionMs: 0, watched: true),
+                                           SeasonCopy(key: "93", durationMs: 40 * minute, positionMs: 5, watched: false)], watched: true)
+    await alone.watch.markSeason(soloCopies, watched: true).value
+    eq(solo.calls, ["watched 91", "watched 93"], "one server: one call an episode it does not have so, in order, nothing read first")
+    eq(alone.watch.pending, [], "one server: nothing held")
+    solo.clearCalls()
+    await alone.watch.markSeason([], watched: true).value
+    eq(solo.calls, [], "nothing to send asks nothing")
+
+    // Two servers, one of which does not answer: the other is not held up, and the first gives up after two.
+    let plexA = FakeServer(shows: [aShow("9", tmdb: "77")])
+    let embyA = FakeServer(.emby, id: "emby-a1", shows: [aShow("60", tmdb: "77")])
+    let pair = await WatchRig([plexA, embyA])
+    embyA.setSilent(true)
+    let both = [SeasonCopy(key: "91", durationMs: 40 * minute, positionMs: 0, watched: false),
+                SeasonCopy(key: "emby-a1:61", durationMs: 41 * minute, positionMs: 0, watched: false),
+                SeasonCopy(key: "92", durationMs: 40 * minute, positionMs: 0, watched: false),
+                SeasonCopy(key: "emby-a1:62", durationMs: 41 * minute, positionMs: 0, watched: false),
+                SeasonCopy(key: "emby-a1:63", durationMs: 41 * minute, positionMs: 0, watched: false)]
+    await pair.watch.markSeason(both, watched: true).value
+    eq(plexA.calls, ["watched 91", "watched 92"], "two servers: the one that answers gets all of its own")
+    eq(embyA.calls, ["watched 61", "watched 62"], "two servers: the one that does not is tried twice, then left")
+    eq(pair.watch.pending.map(\.ratingKey), ["emby-a1:61", "emby-a1:62", "emby-a1:63"], "what it did not take is held, all of it")
+    check(pair.watch.pending.allSatisfy { $0.serverId == "emby-a1" && $0.watched == true && $0.positionMs == 0 }, "held as watched, for that server")
+    embyA.setSilent(false); embyA.clearCalls(); plexA.clearCalls()
+    await pair.watch.markSeason([both[3], both[4]], watched: true).value
+    eq(embyA.calls, ["watched 62", "watched 63"], "sent once it answers")
+    eq(plexA.calls, [], "and the other server is not asked again")
+    eq(pair.watch.pending.map(\.ratingKey), ["emby-a1:61"], "and let go of what got through")
+
+    // Three servers: each told of its own copies, under its own keys, none waiting on another.
+    let plexB = FakeServer(shows: [aShow("9", tmdb: "77")])
+    let embyB = FakeServer(.emby, id: "emby-a1", shows: [aShow("60", tmdb: "77")])
+    let jellyB = FakeServer(.jellyfin, id: "jellyfin-b2", shows: [aShow("80", tmdb: "77")])
+    let three = await WatchRig([plexB, embyB, jellyB])
+    let all3 = [SeasonCopy(key: "91", durationMs: 1, positionMs: 3, watched: true),
+                SeasonCopy(key: "emby-a1:61", durationMs: 1, positionMs: 0, watched: true),
+                SeasonCopy(key: "jellyfin-b2:81", durationMs: 1, positionMs: 0, watched: true),
+                SeasonCopy(key: "jellyfin-b2:82", durationMs: 1, positionMs: 0, watched: false)]
+    await three.watch.markSeason(SeasonMarking.toSend(all3, watched: false), watched: false).value
+    eq(plexB.calls, ["unwatched 91"], "three servers: Plex")
+    eq(embyB.calls, ["unwatched 61"], "three servers: Emby")
+    eq(jellyB.calls, ["unwatched 81"], "three servers: Jellyfin, only what it holds as seen")
+    eq(three.watch.pending, [], "three servers: nothing held")
+
+    // A season mark and then one episode's: the last choice is the one that stands.
+    plexB.clearCalls()
+    let seasonTask = three.watch.markSeason([SeasonCopy(key: "91", durationMs: 1, positionMs: 0, watched: false)], watched: true)
+    let episodeTask = three.watch.mark(WatchedTitle(key: "91", durationMs: 1), watched: false)
+    await seasonTask.value; await episodeTask.value
+    eq(plexB.calls, ["watched 91", "unwatched 91"], "an episode marked after its season goes after it")
+
+    // MARK: A season of a show opened from a server
 
     let home = FakeServer(shows: [aShow("9", tmdb: "77")], episodes: ["9": (1...4).map { anEpisode("9\($0)", of: "9", 1, $0) }])
     let other = FakeServer(.emby, id: "emby-a1", shows: [aShow("60", tmdb: "77")],

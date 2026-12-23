@@ -324,8 +324,24 @@ struct WatchMark: Sendable, Equatable {
     var updatedMs: Int64
 }
 
+/// One server's copy of a playlist episode, and what that server last said about it.
+struct SeasonCopy: Sendable, Equatable {
+    let key: String
+    let durationMs: Int64
+    let positionMs: Int64
+    let watched: Bool
+}
+
 /// Marking a whole season of a playlist show, from the marks its page draws.
 enum SeasonMarking {
+    /// The copies a server holds differently from what was asked: only these are sent.
+    static func toSend(_ copies: [SeasonCopy], watched: Bool) -> [SeasonCopy] {
+        copies.filter { $0.positionMs > 0 || $0.watched != watched }
+    }
+
+    /// Once a server has failed this many times running, the rest of its copies are held, not tried.
+    static let failuresBeforeHolding = 2
+
     /// Every episode watched through: the season offers to be unwatched instead.
     static func allWatched(_ episodeIDs: [String], marks: [String: WatchMark]) -> Bool {
         !episodeIDs.isEmpty && episodeIDs.allSatisfy { marks[$0]?.isFinished == true }

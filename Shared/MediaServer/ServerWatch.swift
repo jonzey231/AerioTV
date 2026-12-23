@@ -191,43 +191,65 @@ final class ServerWatch {
         }
     }
 
-    /// Marks a season's episodes on every server that has them. Each server's episodes are read once
-    /// and only those that differ are sent. A server is told one at a time, and one that fails twice
-    /// in a row is not asked again: the rest is held for it.
+    /// A season's copies, each server's one after another and every server at once. Once a server
+    /// has failed twice running, the rest of its copies are held, not tried one by one. Waits for
+    /// anything already asked about those titles, so the last choice is the one that stands.
+    @discardableResult
+    func markSeason(_ copies: [SeasonCopy], watched: Bool) -> Task<Void, Never> {
+        let from = self.from()
+        return line(copies.map(\.key)) { [weak self] in
+            await self?.send(copies, watched: watched, from)
+        }
+    }
+
+    /// A season of a show opened from a server, on every server that has it. Each server's episodes
+    /// are read once, and only those not yet as asked are sent, as `markSeason` sends them.
     @discardableResult
     func markAll(_ titles: [WatchedTitle], watched: Bool) -> Task<Void, Never> {
         let from = self.from()
         return line(titles.map(\.key)) { [weak self] in
             guard let self else { return }
-            let byServer = Dictionary(grouping: await self.unlike(titles, watched: watched, from)) { ServerRef.tag(of: $0.key) }
-            let answers: [(copy: Copy, ok: Bool)] = await withTaskGroup(of: [(copy: Copy, ok: Bool)].self) { group in
-                for (tag, copies) in byServer {
-                    group.addTask {
-                        guard let server = await self.reach(tag, from) else { return copies.map { (copy: $0, ok: false) } }
-                        var out: [(copy: Copy, ok: Bool)] = []
-                        var failed = 0
-                        for copy in copies {
-                            var ok = false
-                            if failed < 2 { ok = await server.markWatched(copy.key, watched: watched) }
-                            failed = ok ? 0 : failed + 1
-                            out.append((copy: copy, ok: ok))
-                        }
-                        return out
-                    }
-                }
-                var all: [(copy: Copy, ok: Bool)] = []
-                for await some in group { all += some }
-                return all
-            }
-            let took = Set(answers.filter(\.ok).map(\.copy.key))
-            self.drop(from) { took.contains($0.ratingKey) }
-            self.keep(answers.filter { !$0.ok }.map(\.copy), watched: watched, from)
+            await self.send(await self.unlike(titles, watched: watched, from), watched: watched, from)
         }
+    }
+
+    private func send(_ copies: [SeasonCopy], watched: Bool, _ from: Account) async {
+        let byServer = Dictionary(grouping: copies) { ServerRef.tag(of: $0.key) }
+        let answers: [(SeasonCopy, Bool)] = await withTaskGroup(of: [(SeasonCopy, Bool)].self) { group in
+            for (tag, list) in byServer {
+                group.addTask {
+                    let server = await self.reach(tag, from)
+                    var failures = 0
+                    var out: [(SeasonCopy, Bool)] = []
+                    for copy in list {
+                        var ok = false
+                        if let server, failures < SeasonMarking.failuresBeforeHolding {
+                            ok = await server.markWatched(copy.key, watched: watched)
+                        }
+                        failures = ok ? 0 : failures + 1
+                        out.append((copy, ok))
+                    }
+                    return out
+                }
+            }
+            var out: [(SeasonCopy, Bool)] = []
+            for await part in group { out += part }
+            return out
+        }
+        let took = Set(answers.filter(\.1).map(\.0.key))
+        drop(from) { took.contains($0.ratingKey) }
+        let ids = self.ids(from), now = host.nowMs()
+        // Held together, so they are saved once.
+        hold(answers.filter { !$0.1 }.compactMap { copy, _ in
+            ids[ServerRef.tag(of: copy.key)].map {
+                PendingReports.Report(serverId: $0, ratingKey: copy.key, positionMs: 0, durationMs: copy.durationMs, watched: watched, atMs: now)
+            }
+        }, from)
     }
 
     /// The servers' copies of these episodes that are not yet as they should be. An episode's own
     /// copy is told even when its server does not list it now, so that one can be held.
-    private func unlike(_ titles: [WatchedTitle], watched: Bool, _ from: Account) async -> [Copy] {
+    private func unlike(_ titles: [WatchedTitle], watched: Bool, _ from: Account) async -> [SeasonCopy] {
         let library = isSame(from) ? host.library() : from.library
         var lists: [String: [ServerItem]] = [:]
         for show in Set(titles.compactMap { $0.episode?.showKey }) {
@@ -239,11 +261,13 @@ final class ServerWatch {
                 for await (key, items) in group { lists[key] = items }
             }
         }
-        var out: [Copy] = []
+        var out: [SeasonCopy] = []
         for title in titles {
-            let own = Copy(key: title.key, durationMs: title.durationMs, checksLength: title.checksLength)
+            let own = SeasonCopy(key: title.key, durationMs: title.durationMs, positionMs: 0, watched: !watched)
             guard let episode = title.episode else {
-                out += await copies(title, remember: false, from)
+                out += await copies(title, remember: false, from).map {
+                    SeasonCopy(key: $0.key, durationMs: $0.durationMs, positionMs: 0, watched: !watched)
+                }
                 continue
             }
             let shows = [episode.showKey] + library.others(of: episode.showKey, isMovie: false).map(\.ratingKey)
@@ -254,13 +278,14 @@ final class ServerWatch {
                     continue
                 }
                 let hit = hits[0]
-                let differs = watched ? hit.viewCount == 0 || hit.viewOffsetMs > 0 : hit.viewCount > 0 || hit.viewOffsetMs > 0
-                if differs { out.append(Copy(key: hit.ratingKey, durationMs: hit.durationMs, checksLength: true)) }
+                out.append(SeasonCopy(key: hit.ratingKey, durationMs: hit.durationMs, positionMs: hit.viewOffsetMs,
+                                      watched: hit.viewCount > 0))
             }
         }
-        return out
+        return SeasonMarking.toSend(out, watched: watched)
     }
 
+    /// Runs `work` after everything already asked for about `key`.
     private func line(_ key: String, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         line([key], work)
     }
@@ -269,6 +294,7 @@ final class ServerWatch {
     private func line(_ keys: [String], _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         nextId += 1
         let id = nextId
+        let keys = Array(Set(keys))
         let before = keys.compactMap { tails[$0]?.task }
         let task = Task { @MainActor [weak self] in
             for earlier in before { await earlier.value }
@@ -380,17 +406,6 @@ final class ServerWatch {
         guard let serverId = ids(from)[ServerRef.tag(of: key)] else { return }
         hold([PendingReports.Report(serverId: serverId, ratingKey: key, positionMs: positionMs, durationMs: durationMs,
                                     watched: watched, atMs: host.nowMs())], from)
-    }
-
-    /// Several marks held at once, saved once.
-    private func keep(_ copies: [Copy], watched: Bool, _ from: Account) {
-        let ids = self.ids(from)
-        let now = host.nowMs()
-        hold(copies.compactMap { copy in
-            ids[ServerRef.tag(of: copy.key)].map {
-                PendingReports.Report(serverId: $0, ratingKey: copy.key, positionMs: 0, durationMs: copy.durationMs, watched: watched, atMs: now)
-            }
-        }, from)
     }
 
     private func release(_ key: String, _ from: Account) { drop(from) { $0.ratingKey == key } }

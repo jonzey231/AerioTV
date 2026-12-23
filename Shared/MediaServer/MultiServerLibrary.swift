@@ -317,6 +317,16 @@ enum ServerContinue {
 enum EpisodeMarks {
     static func key(season: Int, episode: Int) -> String { "\(season)|\(episode)" }
 
+    /// Each server's copy of one episode, in the servers' order. A number a server lists twice says nothing sure.
+    static func copies(_ lists: [[ServerItem]], season: Int, episode: Int) -> [SeasonCopy] {
+        lists.compactMap { list in
+            let hits = list.filter { $0.season == season && $0.episode == episode }
+            guard hits.count == 1 else { return nil }
+            return SeasonCopy(key: hits[0].ratingKey, durationMs: hits[0].durationMs,
+                              positionMs: hits[0].viewOffsetMs, watched: hits[0].viewCount > 0)
+        }
+    }
+
     /// The copy watched last of each episode. A number a server lists twice says nothing sure.
     static func latest(_ lists: [[ServerItem]]) -> [String: ServerItem] {
         var out: [String: ServerItem] = [:]

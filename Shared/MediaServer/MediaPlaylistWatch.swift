@@ -30,6 +30,8 @@ final class MediaPlaylistWatch: ObservableObject {
         let atSec: Int64
         var watched = false
         var episode: WatchedTitle.Episode? = nil
+        /// Every server's copy of the episode, as read when its show's page opened.
+        var copies: [SeasonCopy] = []
     }
 
     /// A "stopped" waiting to be sent, and where the title was left.
@@ -108,8 +110,13 @@ final class MediaPlaylistWatch: ObservableObject {
         unknown = ServerMisses()
         notOnServers = ServerMisses()
         looking = [:]
-        let kept = episodes.filter { stays($0.value.ratingKey) }
-        if kept.count != episodes.count { episodes = kept }
+        var kept = episodes.filter { stays($0.value.ratingKey) }
+        var changed = kept.count != episodes.count
+        for (id, seen) in kept where !seen.copies.allSatisfy({ stays($0.key) }) {
+            kept[id]?.copies = seen.copies.filter { stays($0.key) }
+            changed = true
+        }
+        if changed { episodes = kept }
     }
 
     // MARK: Linking a playlist title to the server's copy
@@ -154,13 +161,15 @@ final class MediaPlaylistWatch: ObservableObject {
         let turn = self.turn
         Task { [weak self] in
             guard let self else { return }
-            let marks = EpisodeMarks.latest(await self.manager.episodeLists(show: showKey))
+            let lists = await self.manager.episodeLists(show: showKey)
+            let marks = EpisodeMarks.latest(lists)
             guard self.turn == turn else { return }
             for ref in refs {
                 guard let m = marks[EpisodeMarks.key(season: ref.season, episode: ref.episode)] else { continue }
                 self.episodes[ref.id] = Seen(ratingKey: m.ratingKey, positionMs: m.viewOffsetMs,
                                                   durationMs: m.durationMs, atSec: m.lastViewedAt, watched: m.viewCount > 0,
-                                                  episode: WatchedTitle(m).episode)
+                                                  episode: WatchedTitle(m).episode,
+                                                  copies: EpisodeMarks.copies(lists, season: ref.season, episode: ref.episode))
             }
         }
     }
@@ -261,7 +270,8 @@ final class MediaPlaylistWatch: ObservableObject {
         }
         episodes[played.vodID] = Seen(ratingKey: m.ratingKey, positionMs: m.viewOffsetMs,
                                       durationMs: m.durationMs, atSec: m.lastViewedAt, watched: m.viewCount > 0,
-                                      episode: WatchedTitle(m).episode)
+                                      episode: WatchedTitle(m).episode,
+                                      copies: EpisodeMarks.copies(lists, season: played.season, episode: played.episode))
         return .yes
     }
 
@@ -327,17 +337,19 @@ final class MediaPlaylistWatch: ObservableObject {
         unknown.remove(vodID)
         guard let target = target(for: vodID, vodType: episodes[vodID] != nil ? "episode" : "movie") else { return }
         settle(vodID, watched: watched)
+        // Every server that has it, through the title's own copy.
         let title = target.title
         Task { await manager.markWatched(title, watched: watched) }
     }
 
-    /// A whole season marked at once: the server's copies of its episodes, in one go.
+    /// A whole season marked at once: the server's copies of its episodes that are not so already.
     func seasonMarked(vodIDs: [String], watched: Bool) {
         guard enabled else { return }
-        let titles = vodIDs.compactMap { target(for: $0, vodType: "episode")?.title }
+        // Every server's copy, as read when the page opened: no server is asked again first.
+        let copies = SeasonMarking.toSend(vodIDs.flatMap { episodes[$0]?.copies ?? [] }, watched: watched)
         for id in vodIDs { settle(id, watched: watched) }
-        guard !titles.isEmpty else { return }
-        Task { await manager.markWatched(titles, watched: watched) }
+        guard !copies.isEmpty else { return }
+        Task { await manager.markSeason(copies, watched: watched) }
     }
 
     /// Nothing more is reported of the last playback, and the position read earlier no longer
@@ -348,7 +360,8 @@ final class MediaPlaylistWatch: ObservableObject {
         stops[vodID] = nil
         guard let seen = episodes[vodID] else { return }
         episodes[vodID] = Seen(ratingKey: seen.ratingKey, positionMs: 0, durationMs: seen.durationMs,
-                               atSec: Int64(Date().timeIntervalSince1970), watched: watched, episode: seen.episode)
+                               atSec: Int64(Date().timeIntervalSince1970), watched: watched, episode: seen.episode,
+                               copies: seen.copies.map { SeasonCopy(key: $0.key, durationMs: $0.durationMs, positionMs: 0, watched: watched) })
     }
 
     private func target(for vodID: String, vodType: String) -> Target? {
