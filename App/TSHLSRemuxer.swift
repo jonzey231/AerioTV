@@ -7512,9 +7512,13 @@ struct AVPlayerMultiviewTile: View {
         if failoverStartedAt == nil { failoverStartedAt = Date() }
         debugLog(String(format: "[FAILOVER] channel=%@ no bytes for %.0fs (budget %.0fs); "
             + "walking to the next stream", channelName, silentSeconds, firstByteBudget))
+        let walkSession = teardownToken
         Task { @MainActor in
-            defer { failoverInFlight = false }
-            await stepFailover(server: server, channelPK: pk, channelUUID: uuid)
+            // A step that outlived its session (channel change, Retry, tile
+            // gone) leaves the flag alone: every session change clears it,
+            // and by now it may belong to a walk the new channel started.
+            defer { if walkSession == teardownToken { failoverInFlight = false } }
+            await stepFailover(server: server, channelPK: pk, channelUUID: uuid, session: walkSession)
         }
     }
 
@@ -7524,16 +7528,28 @@ struct AVPlayerMultiviewTile: View {
     /// swaps the upstream in place behind the proxy connection (see
     /// DispatcharrAPI.changeStream), so tearing it down here would only
     /// cost us the connection and revert the channel to its default.
+    ///
+    /// `walkToken` is the `teardownToken` of the tune the step was started
+    /// for, captured by the caller before its Task ran. The step waits on
+    /// the network three times (stream list, status read, change_stream);
+    /// after each wait it checks the token before it writes walk state,
+    /// shows a status line, schedules a start or sends change_stream. A
+    /// viewer who changed channel during the status read used to have the
+    /// OLD channel's stream switched on the server (which moves everyone
+    /// watching it) and the old channel's stream id written into the new
+    /// channel's walk.
     @MainActor
     private func stepFailover(server: ServerConnection, channelPK: Int, channelUUID: String,
+                              session walkToken: UUID,
                               serverReason: String? = nil,
                               restartPipeline: Bool = false) async {
         guard let api = SwitchStreamFlow.makeAPI(server: server) else {
             debugLog("[FAILOVER] channel=\(channelName) no Dispatcharr API; staying on the retry path")
-            if restartPipeline { scheduleStandingRetry(firstByteDeadlineText, serverReason: serverReason) }
+            if restartPipeline, walkToken == teardownToken {
+                scheduleStandingRetry(firstByteDeadlineText, serverReason: serverReason)
+            }
             return
         }
-        let walkToken = teardownToken
         // Every status line in the walk quotes the server's reason when we
         // have one (the 503 entry point) and says nothing about a cause
         // when we do not (the silent-stream entry point).
@@ -7546,7 +7562,12 @@ struct AVPlayerMultiviewTile: View {
         } else {
             guard let fetched = try? await api.getChannelStreams(channelID: channelPK) else {
                 debugLog("[FAILOVER] channel=\(channelName) stream list unavailable; staying on the retry path")
-                if restartPipeline, walkToken == teardownToken {
+                // The status line belongs to the tune showing now.
+                guard walkToken == teardownToken else {
+                    debugLog("[FAILOVER] channel=\(channelName) walk ended at stream list: tile gone or channel changed")
+                    return
+                }
+                if restartPipeline {
                     scheduleStandingRetry(firstByteDeadlineText, serverReason: serverReason)
                     return
                 }
@@ -7578,7 +7599,11 @@ struct AVPlayerMultiviewTile: View {
         // is keyed by id, so we resolve the id by status and fall back to
         // the highest-priority entry when the read does not land in 3 s.
         if failoverCurrentStreamID == nil {
-            failoverCurrentStreamID = await currentStreamID(api: api, channelUUID: channelUUID) ?? ids[0]
+            let seeded = await currentStreamID(api: api, channelUUID: channelUUID) ?? ids[0]
+            // Up to 3 s passed: nothing below (walk state, change_stream)
+            // may run for a channel the viewer left, or after bytes arrived.
+            guard walkStillWanted(token: walkToken, restartPipeline: restartPipeline, at: "status read") else { return }
+            failoverCurrentStreamID = seeded
         }
         if let current = failoverCurrentStreamID { failoverTriedStreamIDs.insert(current) }
         let startIndex = failoverCurrentStreamID.flatMap { ids.firstIndex(of: $0) } ?? 0
@@ -7606,7 +7631,11 @@ struct AVPlayerMultiviewTile: View {
         } catch {
             debugLog("[FAILOVER] channel=\(channelName) change_stream to id=\(target) failed: "
                 + error.localizedDescription)
-            if restartPipeline, walkToken == teardownToken {
+            guard walkToken == teardownToken else {
+                debugLog("[FAILOVER] channel=\(channelName) walk ended at change_stream: tile gone or channel changed")
+                return
+            }
+            if restartPipeline {
                 scheduleStandingRetry(firstByteDeadlineText, serverReason: serverReason)
                 return
             }
@@ -7734,9 +7763,11 @@ struct AVPlayerMultiviewTile: View {
         if failoverStartedAt == nil { failoverStartedAt = Date() }
         stop()
         showStatus(serverReason: serverReason, tail: "Trying another stream...")
+        let walkSession = teardownToken
         Task { @MainActor in
-            defer { failoverInFlight = false }
-            await stepFailover(server: server, channelPK: pk, channelUUID: uuid,
+            // See handleNoFirstByte: a stale step leaves the flag alone.
+            defer { if walkSession == teardownToken { failoverInFlight = false } }
+            await stepFailover(server: server, channelPK: pk, channelUUID: uuid, session: walkSession,
                                serverReason: serverReason, restartPipeline: true)
         }
     }
