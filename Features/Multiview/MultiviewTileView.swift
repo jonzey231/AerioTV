@@ -1695,22 +1695,9 @@ struct MultiviewTileView: View {
             Spacer()
             HStack(spacing: 6) {
                 Spacer()
-                // Pipeline pill ("AVPlayer · Remux TS"), the same wording and
-                // capsule as the single player's left readout, gated on the
-                // same AVPlayer engine flags (Logan 2026-11-04: tiles showed
-                // only the format pill).
-                if (PlaybackFeatureFlags.avPlayerForHLS || PlaybackFeatureFlags.avPlayerRemuxTS),
-                   let engine = store.tileEngines[tile.id] {
-                    Text(engine)
-                        .scaledFont(.system(size: formatPillSize, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, formatPillSize * 16 / 18)
-                        .padding(.vertical, formatPillSize * 10 / 18)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .accessibilityLabel("Playback pipeline \(engine)")
-                }
+                // No pipeline pill ("AVPlayer · Remux TS") since 2026-12-22,
+                // as in the single player's chrome: the engine is the PLAYER
+                // line of Stream Info.
                 TVVideoFormatBadge(progress: progressStore, fontSize: formatPillSize, textOpacity: 0.85)
             }
             .padding(.horizontal, 8)

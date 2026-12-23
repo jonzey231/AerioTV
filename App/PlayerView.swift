@@ -111,9 +111,22 @@ struct StreamInfoCardView: View {
     /// Re-renders on a live theme change (sync apply, profile switch); the Color tokens read ThemeManager.shared directly.
     @ObservedObject private var themeLive = ThemeManager.shared
     let info: StreamInfo
+    /// Which player and path is playing ("AVPlayer · TS Remux"), from
+    /// `MultiviewStore.tileEngines`. It was a badge in the player chrome
+    /// until 2026-12-22; a viewer does not need it, a bug report does.
+    var engine: String? = nil
+
+    #if os(tvOS)
+    private static let labelWidth: CGFloat = 58
+    #else
+    private static let labelWidth: CGFloat = 46
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let engine, !engine.isEmpty {
+                row(label: "PLAYER", value: engine)
+            }
             row(label: "VIDEO", value: "\(info.videoCodec)  \(info.width)×\(info.height)\(info.height > 0 ? (info.isInterlaced ? "i" : "p") : "")")
             row(label: "", value: "\(String(format: "%.2f", info.fps))fps  \(info.pixelFormat)")
             if info.presentedFps > 0 {
@@ -149,9 +162,9 @@ struct StreamInfoCardView: View {
                     .scaledFont(.system(size: 9, weight: .bold, design: .monospaced))
                     #endif
                     .foregroundColor(Color.accentPrimary)
-                    .frame(width: 46, alignment: .trailing)
+                    .frame(width: Self.labelWidth, alignment: .trailing)
             } else {
-                Color.clear.frame(width: 46, height: 1)
+                Color.clear.frame(width: Self.labelWidth, height: 1)
             }
             Text(value)
                 #if os(tvOS)

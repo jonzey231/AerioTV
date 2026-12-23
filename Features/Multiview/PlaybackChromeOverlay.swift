@@ -489,9 +489,8 @@ struct PlaybackChromeOverlay: View {
     /// phone portrait report regular.
     @Environment(\.verticalSizeClass) private var verticalSizeClass_iOS
 
-    /// Same sources and strings as the tvOS band: the engine label from
-    /// `store.tileEngines` (only while an AVPlayer engine toggle is on)
-    /// and `TVVideoFormatBadge` on the audio tile's progress store.
+    /// Same source and strings as the tvOS band: `TVVideoFormatBadge` on
+    /// the audio tile's progress store, at the trailing edge.
     /// Scaled per device (iPad 16, phone 12). iPad and phone landscape
     /// lay it over the transport row (`asRow: false`); phone portrait has
     /// no room beside the transport buttons, so it gets its own row above
@@ -505,19 +504,8 @@ struct PlaybackChromeOverlay: View {
         if asRow != overlayLayout {
             let size: CGFloat = isPad ? 16 : 12
             HStack(spacing: 12) {
-                if (PlaybackFeatureFlags.avPlayerForHLS || PlaybackFeatureFlags.avPlayerRemuxTS),
-                   let audioID = store.audioTileID,
-                   let engine = store.tileEngines[audioID] {
-                    Text(engine)
-                        .scaledFont(.system(size: size, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, size * 16 / 18)
-                        .padding(.vertical, size * 10 / 18)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .accessibilityLabel("Playback pipeline \(engine)")
-                }
+                // No engine label here since 2026-12-22: it is the PLAYER
+                // line of Stream Info, not something a viewer needs.
                 Spacer(minLength: 0)
                 if let audioStore = store.audioProgressStore {
                     TVVideoFormatBadge(progress: audioStore, fontSize: size)
@@ -1434,8 +1422,8 @@ struct PlaybackBottomChrome_tvOS: View {
         }
     }
 
-    /// Everything LEFT of the center pill, in focus order: the dev engine
-    /// badge, connection-issue Retry, Record, Rewind.
+    /// Everything LEFT of the center pill, in focus order:
+    /// connection-issue Retry, Record, Rewind.
     @ViewBuilder
     private var controlRowLeadingCells: some View {
         // Connection-issue Retry keeps its place before Record while the
@@ -1620,26 +1608,13 @@ struct PlaybackBottomChrome_tvOS: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity)
-            // Engine badge (dev aid, only while an AVPlayer toggle is on):
-            // parked at the left edge of the band, where it used to live,
-            // so it never joins the control row (Logan 2026-09-11).
-            .overlay(alignment: .leading) {
-                if (PlaybackFeatureFlags.avPlayerForHLS || PlaybackFeatureFlags.avPlayerRemuxTS),
-                   let audioID = store.audioTileID,
-                   let engine = store.tileEngines[audioID] {
-                    Text(engine)
-                        .scaledFont(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .focusable(false)
-                        .padding(.leading, 80)
-                }
-            }
-            // Resolution + frame rate readout, mirroring the engine badge
-            // at the other edge (Logan 2026-09-11). Not a dev aid: it is
-            // shown whenever the stream's format is known.
+            // The engine badge ("AVPlayer · Remux TS") that sat at the left
+            // edge of the band is gone from the chrome (2026-12-22): it was
+            // a tester's aid shown to every viewer, since both AVPlayer
+            // flags are on by default. It is the PLAYER line of Stream Info.
+            // Resolution + frame rate readout at the trailing edge (Logan
+            // 2026-09-11). Not a dev aid: it is shown whenever the stream's
+            // format is known.
             .overlay(alignment: .trailing) {
                 if let audioStore = store.audioProgressStore {
                     TVVideoFormatBadge(progress: audioStore)
