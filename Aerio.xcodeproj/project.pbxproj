@@ -230,6 +230,8 @@
 		A1B2C3D4E5F67890C0A90002 /* CompanionNowPlaying.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C0A90003 /* CompanionNowPlaying.swift */; };
 		A1B2C3D4E5F67890C10C0001 /* ClockFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */; };
 		A1B2C3D4E5F67890C10C0002 /* ClockFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */; };
+		6C00CA11E5F6789061000001 /* GuideLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C00CA11E5F6789061000003 /* GuideLook.swift */; };
+		6C00CA11E5F6789061000002 /* GuideLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C00CA11E5F6789061000003 /* GuideLook.swift */; };
 		A1B2C3D4E5F67890C4A10001 /* ChannelNumberEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F67890C4A10003 /* ChannelNumberEntry.swift */; };
 		A1CDD0000000000000000B01 /* ChannelDigitDeduper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */; };
 		A1CDD0000000000000000B02 /* ChannelDigitDeduper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */; };
@@ -611,6 +613,7 @@
 		A1B2C3D4E5F678905C1A0003 /* SkipIntervals.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SkipIntervals.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890C0A90003 /* CompanionNowPlaying.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CompanionNowPlaying.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClockFormat.swift; sourceTree = "<group>"; };
+		6C00CA11E5F6789061000003 /* GuideLook.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GuideLook.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890C4A10003 /* ChannelNumberEntry.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ChannelNumberEntry.swift; sourceTree = "<group>"; };
 		A1CDD0000000000000000F01 /* ChannelDigitDeduper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelDigitDeduper.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TVPressGesture.swift; sourceTree = "<group>"; };
@@ -1287,6 +1290,7 @@
 				B2E9D1F0000000000000BB01 /* EPGDayDiff.swift */,
 				A1B2C3D4E5F67890CAFE0003 /* TVPressGesture.swift */,
 				A1B2C3D4E5F67890C10C0003 /* ClockFormat.swift */,
+				6C00CA11E5F6789061000003 /* GuideLook.swift */,
 				A1B2C3D4E5F678905C1A0003 /* SkipIntervals.swift */,
 				A1B2C3D4E5F67890D1C00003 /* PlayerInfoCardSettings.swift */,
 				A1B2C3D4E5F67890E7A70003 /* EventTimeParser.swift */,
@@ -1716,6 +1720,7 @@
 				B2E9D1F0000000000000BB02 /* EPGDayDiff.swift in Sources */,
 				A1B2C3D4E5F67890CAFE0001 /* TVPressGesture.swift in Sources */,
 				A1B2C3D4E5F67890C10C0001 /* ClockFormat.swift in Sources */,
+				6C00CA11E5F6789061000001 /* GuideLook.swift in Sources */,
 				A1B2C3D4E5F678905C1A0001 /* SkipIntervals.swift in Sources */,
 				A1B2C3D4E5F67890D1C00001 /* PlayerInfoCardSettings.swift in Sources */,
 				A1B2C3D4E5F67890E7A70001 /* EventTimeParser.swift in Sources */,
@@ -1926,6 +1931,7 @@
 				B2E9D1F0000000000000BB03 /* EPGDayDiff.swift in Sources */,
 				A1B2C3D4E5F67890CAFE0002 /* TVPressGesture.swift in Sources */,
 				A1B2C3D4E5F67890C10C0002 /* ClockFormat.swift in Sources */,
+				6C00CA11E5F6789061000002 /* GuideLook.swift in Sources */,
 				A1B2C3D4E5F678905C1A0002 /* SkipIntervals.swift in Sources */,
 				A1B2C3D4E5F67890D1C00002 /* PlayerInfoCardSettings.swift in Sources */,
 				A1B2C3D4E5F67890E7A70002 /* EventTimeParser.swift in Sources */,

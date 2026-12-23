@@ -45,4 +45,31 @@ do {
           "11:30 AM - 12:30 PM", "the zone passed in decides the half of the day")
 }
 
+// MARK: - FocusedSliver: the label tile of a focused narrow cell
+// (Android FocusedSliverTest)
+
+do {
+    let floor: CGFloat = 96
+    check(FocusedSliver.needsLabel(focused: true, cellWidth: 20, textFloor: floor), "focused and narrow: a label")
+    check(!FocusedSliver.needsLabel(focused: false, cellWidth: 20, textFloor: floor), "narrow, not focused: no label")
+    check(!FocusedSliver.needsLabel(focused: true, cellWidth: 96, textFloor: floor), "at the floor: the cell has its own text")
+    check(!FocusedSliver.needsLabel(focused: true, cellWidth: 300, textFloor: floor), "wide: the cell has its own text")
+
+    func width(_ title: CGFloat, cell: CGFloat = 20, strip: CGFloat = 1500) -> CGFloat {
+        FocusedSliver.width(titleWidth: title, padding: FocusedSliver.padding, cellWidth: cell,
+                            textFloor: floor, maxWidth: FocusedSliver.maxWidth, stripWidth: strip)
+    }
+    check(width(200) == 216, "the title plus padding on both sides")
+    check(width(30) == 96, "a short title: never narrower than the text floor")
+    check(width(900) == 440, "a long title: never wider than the cap")
+    check(width(900, strip: 300) == 300, "never wider than the strip")
+    check(width(10, cell: 90) == 96, "never narrower than the cell or the floor")
+    check(FocusedSliver.minWidth(cellWidth: 20, textFloor: floor) == 96, "the tile's least width is the floor")
+    check(FocusedSliver.minWidth(cellWidth: 20, textFloor: 600) == 440, "the least width never passes the cap")
+
+    check(FocusedSliver.left(cellLeft: 100, width: 216, stripWidth: 1500) == 100, "the tile starts where the program does")
+    check(FocusedSliver.left(cellLeft: 1400, width: 216, stripWidth: 1500) == 1284, "pulled left to end inside the strip")
+    check(FocusedSliver.left(cellLeft: 10, width: 2000, stripWidth: 1500) == 0, "never left of the strip")
+}
+
 if failures == 0 { print("ALL TESTS PASSED") } else { print("\(failures) FAILED"); exit(1) }
