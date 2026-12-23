@@ -7761,10 +7761,8 @@ final class ListScheduleCache: @unchecked Sendable {
     static func build(source: [GuideProgram], fallback: [EPGEntry],
                       catchupDays: Int, now: Date) -> ListSchedule {
         let cal = Calendar.current
-        // `Text(date, style: .time)` renders the short time style.
-        let timeFormatter = DateFormatter()
-        timeFormatter.dateStyle = .none
-        timeFormatter.timeStyle = .short
+        // One time style for the whole app (`ClockFormat.short`).
+        let timeFormatter = ClockFormat.short()
         // `DVRFormat.day` built a DateFormatter per call; same output with
         // one formatter per template.
         let monthDay = DateFormatter()

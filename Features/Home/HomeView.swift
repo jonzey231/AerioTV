@@ -10186,13 +10186,12 @@ private struct ChannelInfoBanner: View {
         .padding(.leading, sidePadding)
     }
 
-    /// "10:00 PM – 11:30 PM · 1h 30m", single line, falls back to
+    /// "10:00 - 11:30 PM · 1h 30m", single line, falls back to
     /// nil when the airing window is invalid (defensive, guards
     /// against inverted EPG payloads).
     private func airingTimeAndDuration(start: Date, end: Date) -> String? {
         guard end > start else { return nil }
-        let f = ClockFormat.short()
-        let window = "\(f.string(from: start)) – \(f.string(from: end))"
+        let window = ClockFormat.range(start, end)
 
         let totalMinutes = Int(end.timeIntervalSince(start) / 60)
         let hours = totalMinutes / 60

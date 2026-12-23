@@ -457,7 +457,7 @@ struct SearchView: View {
     /// the channel name and full time range with the programme description
     /// underneath; VOD rows carry the plot.
     private static func timeRange(_ prog: EPGProgram) -> String {
-        rangeTimeFmt.string(from: prog.startTime) + " \u{2013} " + rangeTimeFmt.string(from: prog.endTime)
+        ClockFormat.range(prog.startTime, prog.endTime)
     }
 
     private func rowText(_ result: SearchResult) -> (subtitle: String, detail: String?) {

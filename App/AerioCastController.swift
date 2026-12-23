@@ -3759,7 +3759,7 @@ struct RemoteSessionSheet: View {
                     // rewind window): the timeline is a scrubber.
                     RemoteTimelineScrubber(window: window, onCommit: onSeekTo)
                 } else if let prog, prog.end > prog.start {
-                    Text("\(prog.start.formatted(date: .omitted, time: .shortened)) - \(prog.end.formatted(date: .omitted, time: .shortened))")
+                    Text(ClockFormat.range(prog.start, prog.end))
                         .scaledFont(.caption)
                         .foregroundStyle(.white.opacity(0.7))
                         .frame(maxWidth: .infinity, alignment: .leading)

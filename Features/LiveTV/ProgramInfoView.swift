@@ -387,9 +387,7 @@ struct ProgramInfoView: View {
     /// affordance for overnight / future recording scheduling
     /// more than strict precision).
     private var timeRangeLabel: String {
-        let start = Self.timeFormatter.string(from: target.start)
-        let end = Self.timeFormatter.string(from: target.end)
-        return "\(start) – \(end)"
+        ClockFormat.range(target.start, target.end)
     }
 
     private var dateLabel: String {

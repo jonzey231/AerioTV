@@ -360,7 +360,7 @@ struct GuidePreviewBanner: View {
                     .lineLimit(1)
             }
             HStack(spacing: 10) {
-                Text("\(shortTimeFormatter.string(from: program.start)) - \(shortTimeFormatter.string(from: program.end))")
+                Text(ClockFormat.range(program.start, program.end))
                 if let left = remainingLabel(program) {
                     Text("·").foregroundColor(Color.contrastText(.textTertiary))
                     Text(left)

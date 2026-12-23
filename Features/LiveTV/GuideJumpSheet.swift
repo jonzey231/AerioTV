@@ -22,8 +22,7 @@ struct GuideJumpSheet: View {
         /// Clock times, not descriptions (Logan 2026-09-10); Same Time stays.
         var label: String {
             guard let hour else { return "Same Time" }
-            let f = DateFormatter()
-            f.setLocalizedDateFormatFromTemplate("j")
+            let f = ClockFormat.hour()
             let cal = Calendar.current
             let date = cal.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) ?? Date()
             return f.string(from: date)
