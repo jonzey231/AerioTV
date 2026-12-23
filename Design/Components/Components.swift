@@ -1151,23 +1151,24 @@ struct EPGFlags: Equatable {
     var isEmpty: Bool { badges.isEmpty }
 }
 
-/// A compact solid-colour badge pill. `compact` keeps guide-cell badges
-/// tight; the roomier list/info-sheet uses the larger (tvOS-bumped) size,
-/// matching the `LiveBadge` / `ServerTypeBadge` sizing idiom.
+/// A solid-colour flag chip, one shape everywhere (`EpgBadgeStyle`).
+/// `compact` keeps guide-cell badges tight; the roomier list/info-sheet
+/// uses the larger (tvOS-bumped) lettering and padding.
 struct EPGFlagBadge: View {
     let flag: EPGFlag
     var compact: Bool = false
 
     #if os(tvOS)
     private var fontSize: CGFloat { compact ? 11 : 18 }
-    private var hPad: CGFloat { compact ? 4 : 8 }
-    private var vPad: CGFloat { compact ? 1 : 3 }
+    private var hPad: CGFloat { EpgBadgeStyle.padH(compact: compact, tv: true) }
+    private var vPad: CGFloat { EpgBadgeStyle.padV(compact: compact, tv: true) }
     #else
     private var fontSize: CGFloat { compact ? 7 : 10 }
-    private var hPad: CGFloat { compact ? 3 : 6 }
-    private var vPad: CGFloat { compact ? 0.5 : 2 }
+    private var hPad: CGFloat { EpgBadgeStyle.padH(compact: compact, tv: false) }
+    private var vPad: CGFloat { EpgBadgeStyle.padV(compact: compact, tv: false) }
     #endif
-    private var cornerRadius: CGFloat { compact ? 3 : 4 }
+    /// One radius for every chip, compact or not (`EpgBadgeStyle`).
+    private var cornerRadius: CGFloat { EpgBadgeStyle.corner }
 
     var body: some View {
         Text(flag.label)
@@ -1239,14 +1240,15 @@ struct SeasonEpisodePill: View {
 
     #if os(tvOS)
     private var fontSize: CGFloat { compact ? 11 : 17 }
-    private var hPad: CGFloat { compact ? 4 : 8 }
-    private var vPad: CGFloat { compact ? 1 : 3 }
+    private var hPad: CGFloat { EpgBadgeStyle.padH(compact: compact, tv: true) }
+    private var vPad: CGFloat { EpgBadgeStyle.padV(compact: compact, tv: true) }
     #else
     private var fontSize: CGFloat { compact ? 7 : 10 }
-    private var hPad: CGFloat { compact ? 3 : 6 }
-    private var vPad: CGFloat { compact ? 0.5 : 2 }
+    private var hPad: CGFloat { EpgBadgeStyle.padH(compact: compact, tv: false) }
+    private var vPad: CGFloat { EpgBadgeStyle.padV(compact: compact, tv: false) }
     #endif
-    private var cornerRadius: CGFloat { compact ? 3 : 4 }
+    /// One radius for every chip, compact or not (`EpgBadgeStyle`).
+    private var cornerRadius: CGFloat { EpgBadgeStyle.corner }
 
     var body: some View {
         if let label {

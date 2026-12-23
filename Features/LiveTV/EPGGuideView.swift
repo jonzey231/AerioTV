@@ -12481,13 +12481,14 @@ enum GuideCanvasRenderer {
     private nonisolated static func drawBadges(_ s: GuideCanvasRenderSpec, top: CGFloat, height: CGFloat, in c: CGContext) {
         var x: CGFloat = 0
         let limit = avail(s, top: top, h: height)
+        let padH = EpgBadgeStyle.padH(compact: true, tv: false)
         func pill(_ text: String, font: UIFont, textColor: CGColor, fill: CGColor?, stroke: CGColor?) -> Bool {
             let line = CTLineCreateWithAttributedString(attr(text, font, textColor))
             let tw = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            let w = tw + 6
+            let w = EpgBadgeStyle.chipWidth(textWidth: tw, padH: padH)
             guard x + w <= limit else { return false }
             let rect = CGRect(x: x, y: top, width: w, height: height)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 3).cgPath
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: EpgBadgeStyle.corner).cgPath
             if let fill {
                 c.setFillColor(fill)
                 c.addPath(path)
@@ -12496,12 +12497,12 @@ enum GuideCanvasRenderer {
             if let stroke {
                 c.setStrokeColor(stroke)
                 c.setLineWidth(1)
-                c.addPath(UIBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 3).cgPath)
+                c.addPath(UIBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: EpgBadgeStyle.corner).cgPath)
                 c.strokePath()
             }
             c.saveGState()
             c.textMatrix = .identity
-            c.translateBy(x: x + 3, y: top + (height - font.lineHeight) / 2 + font.ascender)
+            c.translateBy(x: x + padH, y: top + (height - font.lineHeight) / 2 + font.ascender)
             c.scaleBy(x: 1, y: -1)
             c.textPosition = .zero
             CTLineDraw(line, c)

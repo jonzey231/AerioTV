@@ -47,3 +47,39 @@ enum FocusedSliver {
         max(0, min(cellLeft, stripWidth - width))
     }
 }
+
+/// The one shape of a program flag (LIVE, NEW, PREMIERE, FINALE, REPEAT)
+/// wherever it is drawn: a solid chip in the flag's color with 3 point
+/// corners and bold white capitals. `EPGFlagBadge` builds it in SwiftUI (the
+/// Apple TV cells, the preview banner, the lists and the sheets) and the
+/// iPhone and iPad guide draws the same chip on its canvas from these
+/// numbers.
+///
+/// Until 2026-12-22 the same flag was drawn more than one way: a 3 point
+/// chip in the guide cells, a 4 point chip in the banner and the sheets, and
+/// the canvas with padding of its own. Do not give a surface its own radius
+/// or padding: change them here. The lettering size still differs by place,
+/// because the room does.
+enum EpgBadgeStyle {
+    /// Corner radius of every flag chip, and of the season and episode pill
+    /// beside it.
+    static let corner: CGFloat = 3
+
+    /// Space left and right of the lettering. `compact` is a guide cell;
+    /// the rest is the banner, a list row or a sheet. `tv` is Apple TV,
+    /// where everything is larger.
+    static func padH(compact: Bool, tv: Bool) -> CGFloat {
+        tv ? (compact ? 4 : 8) : (compact ? 3 : 6)
+    }
+
+    /// Space above and below the lettering.
+    static func padV(compact: Bool, tv: Bool) -> CGFloat {
+        tv ? (compact ? 1 : 3) : (compact ? 0.5 : 2)
+    }
+
+    /// A canvas chip's width for lettering `textWidth` wide.
+    static func chipWidth(textWidth: CGFloat, padH: CGFloat) -> CGFloat { textWidth + 2 * padH }
+
+    /// A canvas chip's height for lettering `textHeight` tall.
+    static func chipHeight(textHeight: CGFloat, padV: CGFloat) -> CGFloat { textHeight + 2 * padV }
+}

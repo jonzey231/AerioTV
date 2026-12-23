@@ -72,4 +72,20 @@ do {
     check(FocusedSliver.left(cellLeft: 10, width: 2000, stripWidth: 1500) == 0, "never left of the strip")
 }
 
+// MARK: - EpgBadgeStyle: one flag chip (Android EpgBadgeStyleTest)
+
+do {
+    check(EpgBadgeStyle.corner == 3, "every chip has 3 point corners")
+    check(EpgBadgeStyle.padH(compact: true, tv: false) == 3, "a guide cell on iPhone and iPad")
+    check(EpgBadgeStyle.padH(compact: false, tv: false) == 6, "a list row or a sheet on iPhone and iPad")
+    check(EpgBadgeStyle.padH(compact: true, tv: true) == 4, "a guide cell on Apple TV")
+    check(EpgBadgeStyle.padH(compact: false, tv: true) == 8, "the banner and the sheets on Apple TV")
+    check(EpgBadgeStyle.padV(compact: true, tv: false) == 0.5 && EpgBadgeStyle.padV(compact: false, tv: true) == 3,
+          "space above and below")
+    check(EpgBadgeStyle.chipWidth(textWidth: 20, padH: 3) == 26, "canvas chip: lettering plus padding on both sides")
+    check(EpgBadgeStyle.chipHeight(textHeight: 8, padV: 0.5) == 9, "canvas chip: lettering plus padding above and below")
+    // A chip is never a full pill: the radius is below half of any chip's height.
+    check(EpgBadgeStyle.corner < EpgBadgeStyle.chipHeight(textHeight: 8, padV: 0.5) / 2, "a chip, not a pill")
+}
+
 if failures == 0 { print("ALL TESTS PASSED") } else { print("\(failures) FAILED"); exit(1) }
