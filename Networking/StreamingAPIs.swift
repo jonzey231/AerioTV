@@ -388,8 +388,9 @@ final class LiveConnectionRegistry: @unchecked Sendable {
 }
 
 /// A live stream the app stopped on purpose and will not restart by
-/// itself: a Dispatcharr connection-limit refusal, or a stream the server
-/// ended again right after the one automatic reconnect. The player shows
+/// itself: a Dispatcharr connection-limit refusal, a stream the server
+/// ended again right after the one automatic reconnect, or a stream this
+/// device plays with sound and no picture. The player shows
 /// the title and message with a Retry button; nothing retries on its own.
 struct LiveStopNotice: Equatable, Sendable {
     enum Kind: String, Sendable {
@@ -406,6 +407,9 @@ struct LiveStopNotice: Equatable, Sendable {
         case keyRejected
         /// A held profile's stream, refused before it opened (ProfileHostHold, item 15).
         case profileHeld
+        /// Sound with no picture after the fresh pipelines NoPictureLadder
+        /// allows. The tile builds the notice from PlaybackFailure's copy.
+        case noPicture
     }
     let kind: Kind
     /// Empty for the rate-limit card: its one line is the message.

@@ -6180,6 +6180,10 @@ struct AVPlayerMultiviewTile: View {
     /// 3.6min went straight to the card). Two fresh pipelines before
     /// giving up absorbs a one-time flip AND a flip-back.
     @State private var mismatchAutoRetries = 0
+    /// Fresh pipelines already spent on "sound, no picture" for this tune
+    /// (NoPictureLadder). Back to 0 on a channel change, Retry, and a
+    /// picture with a known size.
+    @State private var noPictureRetries = 0
     /// Server-busy (HTTP 502/503) retries at tile start, with backoff:
     /// Dispatcharr answers 503 while it is still tearing down the previous
     /// connection for the same channel (fullscreen -> multiview tile, fast
@@ -6745,6 +6749,7 @@ struct AVPlayerMultiviewTile: View {
             redirectHLSTarget = nil
             forceHLSStartedAt = nil
             mismatchAutoRetries = 0
+            noPictureRetries = 0
             serverBusyRetries = 0
             channelStoppingRetries = 0
             channelStoppingWaited = 0
@@ -6915,6 +6920,13 @@ struct AVPlayerMultiviewTile: View {
     /// A live tile is never permanently abandoned (review 2026-09-11
     /// section 2 proposal 3). Cancelled by `teardownToken` on teardown
     /// or a channel change, so nothing survives the tile.
+    ///
+    /// One exception, decided in failOrFallback before this is reached:
+    /// sound with no picture (NoPictureLadder). A stream this device cannot
+    /// draw fails the same way on every open, so each lap of this retry
+    /// played seconds of sound under "Reconnecting...". That one ends in a
+    /// card with Retry and does not retry by itself. A 404 keeps its card
+    /// as before.
     private func scheduleStandingRetry(_ reason: String, serverReason: String? = nil) {
         let delay = standingRetries < Self.standingRetryDelays.count
             ? Self.standingRetryDelays[standingRetries] : 60
@@ -7320,6 +7332,7 @@ struct AVPlayerMultiviewTile: View {
         teardownToken = UUID()
         resetFailoverWalk()
         mismatchAutoRetries = 0
+        noPictureRetries = 0
         serverBusyRetries = 0
         channelStoppingRetries = 0
         channelStoppingWaited = 0
@@ -7336,6 +7349,7 @@ struct AVPlayerMultiviewTile: View {
         resetFailoverWalk()
         cleanEndPolicy.reset()
         mismatchAutoRetries = 0
+        noPictureRetries = 0
         serverBusyRetries = 0
         channelStoppingRetries = 0
         channelStoppingWaited = 0
@@ -8213,6 +8227,40 @@ struct AVPlayerMultiviewTile: View {
             onEngineFallback(reason)
             return
         }
+        // Sound with no picture on a live tile (Android parity 2026-12-22,
+        // NoPictureLadder): two fresh pipelines, then a card that waits
+        // for Retry or a channel change. Never the standing retry below: a
+        // stream this device cannot draw fails the same way on every open,
+        // and each lap played seconds of sound under "Reconnecting...".
+        if !isVOD, !isDVR, catchup == nil, tileError == nil, !tileStopped,
+           let step = NoPictureLadder.next(reason: reason, attempts: noPictureRetries) {
+            switch step {
+            case .freshPipeline:
+                noPictureRetries += 1
+                debugLog("[AVP-MV] sound, no picture (\(reason)); fresh pipeline "
+                    + "\(noPictureRetries)/\(NoPictureLadder.freshPipelines) channel=\(channelName)")
+                // Never retained: start() would adopt the same pipeline back.
+                stop(allowRetain: false)
+                statusText = "Retrying..."
+                let token = teardownToken
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    guard token == teardownToken else {
+                        debugLog("[AVP-MV] stale no-picture retry dropped (channel changed or tile gone)")
+                        return
+                    }
+                    start()
+                }
+            case .card:
+                debugLog("[AVP-NO-MPV] live '\(channelName)' still has sound and no picture after "
+                    + "\(noPictureRetries) fresh pipelines; card, no automatic retry")
+                // The copy of every other decode failure; the notice card
+                // is the one with Retry and no retry of its own.
+                let text = PlaybackFailure.text(for: .decodeFailed, content: .channel)
+                showLiveStopNotice(LiveStopNotice(kind: .noPicture, title: text.title, message: text.message),
+                                   reason: reason)
+            }
+            return
+        }
         // Live ingest 404: the channel's stream UUID is GONE server-side
         // (Dispatcharr removed or rotated the channel - PGA/event
         // streams are torn down when coverage ends, and the app's
@@ -8243,7 +8291,8 @@ struct AVPlayerMultiviewTile: View {
         // falls into the slow standing retry instead of the terminal card
         // (review 2026-09-11 section 2 proposal 3). A 404 means the
         // channel is gone server-side, which no amount of retrying fixes,
-        // so that one keeps its card.
+        // so that one keeps its card. Sound with no picture never gets
+        // here either: NoPictureLadder above ends it in the notice card.
         if !isVOD, !isDVR, catchup == nil, tileError == nil, !tileStopped,
            !reason.contains("HTTP 404") {
             debugLog("[AVP-NO-MPV] live '\(channelName)' exhausted fast retries (\(reason)); "
@@ -10027,6 +10076,8 @@ struct AVPlayerMultiviewTile: View {
             .removeDuplicates()
             .sink { size in
                 guard size.width > 0, size.height > 0 else { return }
+                // A picture with a size: the no-picture ladder starts over.
+                if noPictureRetries != 0 { noPictureRetries = 0 }
                 let t0 = Date()
                 MultiviewStore.shared.registerVideoAspect(size.width / size.height, for: tileID)
                 let ms = Int(Date().timeIntervalSince(t0) * 1000)
