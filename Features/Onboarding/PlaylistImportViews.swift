@@ -293,10 +293,10 @@ struct M3UImportView: View {
             if previewChannels.isEmpty {
                 errorMessage = "No channels found in this playlist. Check the format."
             }
-        } catch let error as APIError {
-            errorMessage = error.errorDescription
         } catch {
-            errorMessage = "Failed to load playlist: \(error.localizedDescription)"
+            // A fixed sentence, not the error's own text (PlaylistErrorCopy).
+            debugLog("[PlaylistImport] preview failed: \(error.localizedDescription)")
+            errorMessage = "Failed to load playlist: \(PlaylistErrorCopy.reason(error))"
         }
 
         isPreviewing = false
@@ -576,10 +576,10 @@ struct EPGImportView: View {
             if programmes.isEmpty {
                 errorMessage = "No program data found. Make sure this is a valid XMLTV file."
             }
-        } catch let error as APIError {
-            errorMessage = error.errorDescription
         } catch {
-            errorMessage = "Error: \(error.localizedDescription)"
+            // A fixed sentence, not the error's own text (PlaylistErrorCopy).
+            debugLog("[PlaylistImport] guide preview failed: \(error.localizedDescription)")
+            errorMessage = PlaylistErrorCopy.reason(error)
         }
         isLoading = false
     }

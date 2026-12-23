@@ -979,11 +979,9 @@ struct AddServerView: View {
             let programs = try await XMLTVParser.fetchAndParse(url: url)
             xmltvTestState = .success(programs.count)
         } catch {
-            // Strip anything implementation-y from the error so the banner
-            // stays short and readable in the small pill.
-            let raw = error.localizedDescription
-            let trimmed = raw.count > 120 ? String(raw.prefix(120)) + "…" : raw
-            xmltvTestState = .failure(trimmed.isEmpty ? "Couldn't parse as XMLTV" : trimmed)
+            // A fixed sentence, not the error's own text (PlaylistErrorCopy).
+            debugLog("[XMLTV test] failed: \(error.localizedDescription)")
+            xmltvTestState = .failure(PlaylistErrorCopy.reason(error))
         }
     }
 

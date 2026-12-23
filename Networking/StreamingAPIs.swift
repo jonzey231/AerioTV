@@ -1189,6 +1189,54 @@ enum APIError: LocalizedError {
     }
 }
 
+/// What a playlist screen may show for each case (`PlaylistErrorCopy`).
+/// `errorDescription` above stays as it is for the log; three of its cases
+/// (`forbidden` with a reason, `decodingError`, `networkError`) quote text
+/// the app did not write, so a screen never shows it directly.
+extension APIError: PlaylistErrorFacts {
+    var playlistErrorKind: PlaylistErrorCopy.Kind? {
+        switch self {
+        case .invalidURL, .unauthorized, .emptyResponse: return nil
+        case .forbidden: return .accessDenied
+        case .serverError(let code): return PlaylistErrorCopy.kind(httpStatus: code)
+        case .decodingError, .invalidResponse: return .badResponse
+        case .networkError: return nil
+        case .timeout: return .timeout
+        }
+    }
+
+    var playlistHTTPStatus: Int? {
+        switch self {
+        case .forbidden: return 403
+        case .serverError(let code): return code
+        default: return nil
+        }
+    }
+
+    var playlistOwnWording: String? {
+        switch self {
+        case .invalidURL, .unauthorized, .emptyResponse:
+            return errorDescription
+        case .serverError(let code):
+            // The rate limit line is the app's own and says what to do.
+            return code == 429 ? errorDescription : nil
+        case .forbidden(let reason):
+            // The server's own sentence only when it is safe to show.
+            if let shown = PlaybackFailure.displayableServerReason(reason) {
+                return APIError.forbidden(shown).errorDescription
+            }
+            return APIError.forbidden(nil).errorDescription
+        case .decodingError, .networkError, .invalidResponse, .timeout:
+            return nil
+        }
+    }
+
+    var playlistUnderlyingError: Error? {
+        if case .networkError(let inner) = self { return inner }
+        return nil
+    }
+}
+
 // MARK: - Xtream Codes API
 struct XtreamCodesAPI {
     let baseURL: String

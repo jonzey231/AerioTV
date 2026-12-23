@@ -554,9 +554,11 @@ extension DispatcharrDirectConnectError {
             if case .decodingError(let inner) = api, let decoding = inner as? DecodingError {
                 return decodeMessage(decoding, step: step)
             }
-            return api.errorDescription ?? "Unexpected response from server"
+            return PlaylistErrorCopy.reason(api)
         }
-        return error.localizedDescription
+        // Never the error's own text on a form: it can name the server.
+        debugLog("[DirectConnect] \(step) failed: \(error.localizedDescription)")
+        return PlaylistErrorCopy.reason(error)
     }
 
     private static func decodeMessage(_ error: DecodingError, step: String) -> String {

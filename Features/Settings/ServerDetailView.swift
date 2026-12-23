@@ -1663,12 +1663,12 @@ struct ServerDetailView: View {
         } catch let final as RateLimitedFinal {
             connectionSuccess = false
             connectionResult = final.errorDescription
-        } catch let error as APIError {
-            connectionSuccess = false
-            connectionResult = error.errorDescription ?? "Unknown error"
         } catch {
+            // A fixed sentence by kind of failure; the error's own text,
+            // which can name the server, goes to the log (PlaylistErrorCopy).
+            debugLog("[TestConnection] failed: \(error.localizedDescription)")
             connectionSuccess = false
-            connectionResult = error.localizedDescription
+            connectionResult = PlaylistErrorCopy.reason(error)
         }
         connectionWaiting = nil
         isTestingConnection = false

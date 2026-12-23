@@ -2307,7 +2307,9 @@ final class ChannelStore: ObservableObject {
                     try? await Task.sleep(nanoseconds: retryDelays[attempt - 1])
                     continue
                 }
-                if channels.isEmpty { error = e.errorDescription }
+                // A fixed sentence by kind of failure; the error's own text
+                // goes to the log below (PlaylistErrorCopy).
+                if channels.isEmpty { error = PlaylistErrorCopy.reason(e) }
                 DebugLogger.shared.logChannelLoad(
                     serverType: type.rawValue,
                     duration: Date().timeIntervalSince(start),
@@ -2324,7 +2326,8 @@ final class ChannelStore: ObservableObject {
                 }
                 break
             } catch {
-                if channels.isEmpty { self.error = error.localizedDescription }
+                debugLog("🔷 ChannelStore.load: failed, \(error.localizedDescription)")
+                if channels.isEmpty { self.error = PlaylistErrorCopy.reason(error) }
                 break
             }
         }
@@ -2384,49 +2387,35 @@ final class ChannelStore: ObservableObject {
             }
             // Non-HTTPURLResponse shouldn't happen over http(s) but
             // be defensive rather than crash.
-            return "Unexpected response from \(hostDescriptor(url)). Check Settings → Server."
+            debugLog("🔷 ChannelStore probe: no HTTP response from \(hostDescriptor(url))")
+            return PlaylistErrorCopy.text(.badResponse)
         } catch let u as URLError {
             return userFacingURLErrorMessage(u, baseURL: trimmed)
         } catch {
-            return "Can't reach \(hostDescriptor(url)): \(error.localizedDescription)"
+            debugLog("🔷 ChannelStore probe: can't reach \(hostDescriptor(url)): \(error.localizedDescription)")
+            return PlaylistErrorCopy.reason(error)
         }
     }
 
-    /// Maps the common `URLError` codes hit during a dead-server
-    /// probe or fetch into short, user-facing copy. We surface the
-    /// host so the user has a concrete thing to check (wrong IP vs
-    /// wrong port vs just offline), and hint at the likely fix for
-    /// each kind of failure. The previous pass through
-    /// `error.localizedDescription` produced Apple's generic strings
-    /// ("A server with the specified hostname could not be found.")
-    /// which users didn't know how to act on.
+    /// Maps a `URLError` hit during a dead-server probe or fetch into
+    /// short, user-facing copy: a fixed sentence by kind of failure
+    /// (`PlaylistErrorCopy`). These lines used to name the host and
+    /// port ("Can't reach tv.example.org:9191. Is your server
+    /// running?"), so a screenshot of a failed load named the person's
+    /// server (2026-12-22, same fix as Android). The host and the
+    /// system's own text now go to the log only.
     private static func userFacingURLErrorMessage(_ error: URLError, baseURL: String) -> String {
         // A held profile's refusal never left the device (item 15).
         if let held = DispatcharrRequestGate.heldListMessage(error) { return held }
         let host = URL(string: baseURL).map(hostDescriptor) ?? baseURL
-        switch error.code {
-        case .cannotConnectToHost:
-            return "Can't reach \(host). Is your server running?"
-        case .cannotFindHost, .dnsLookupFailed:
-            return "Couldn't find \(host). Check the URL in Settings → Server."
-        case .timedOut:
-            return "\(host) isn't responding. Check your server and network connection."
-        case .notConnectedToInternet:
-            return "No internet connection."
-        case .networkConnectionLost:
-            return "Lost connection to \(host). Check your network and try again."
-        case .secureConnectionFailed, .serverCertificateUntrusted,
-             .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
-             .serverCertificateNotYetValid, .clientCertificateRejected:
-            return "Secure connection to \(host) failed. Check your server's TLS certificate."
-        default:
-            return "Can't reach \(host): \(error.localizedDescription)"
-        }
+        debugLog("🔷 ChannelStore: URL error \(error.code.rawValue) for \(host): \(error.localizedDescription)")
+        if error.code == .notConnectedToInternet { return "No internet connection." }
+        return PlaylistErrorCopy.reason(error)
     }
 
     /// Returns `"host:port"` when the URL has a non-default port, or
-    /// just `"host"` otherwise. Used in error messages so the user
-    /// sees a concrete thing to verify. Falls back to the full URL
+    /// just `"host"` otherwise. For the log only: never put it in a
+    /// line the person reads (see `userFacingURLErrorMessage`). Falls back to the full URL
     /// string if the `URL` can't produce a host (shouldn't happen
     /// after `URL(string:)` succeeds, but kept for safety).
     private static func hostDescriptor(_ url: URL) -> String {
