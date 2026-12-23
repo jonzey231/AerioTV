@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 nonisolated(unsafe) var failures = 0
 nonisolated(unsafe) var checks = 0
@@ -7,12 +8,17 @@ func check(_ cond: Bool, _ msg: String, line: Int = #line) {
     if !cond { failures += 1; print("FAIL main.swift:\(line): \(msg)") }
 }
 
-func movie(_ i: Int) -> VODDisplayItem {
+/// One playlist: a title that has not changed must encode the same on every refresh.
+enum Playlist { static let server = UUID() }
+
+func movie(_ i: Int) -> VODDisplayItem { movie(i, plot: "") }
+
+func movie(_ i: Int, plot: String) -> VODDisplayItem {
     VODDisplayItem(movie: VODMovie(
         id: "k\(i)", name: "\(i % 2 == 0 ? "A" : "B") title \(String(format: "%05d", i))", posterURL: nil,
-        backdropURL: nil, rating: "", plot: "", genre: "", releaseDate: "\(1950 + i % 70)", duration: "", cast: "",
-        director: "", imdbID: "", categoryID: "", categoryName: i % 10 == 0 ? "Kids" : "Drama", streamURL: nil,
-        containerExtension: "", serverID: UUID()))
+        backdropURL: nil, rating: i % 9 == 0 ? "" : "\(i % 10).5", plot: plot, genre: "", releaseDate: i % 13 == 0 ? "" : "\(1950 + i % 70)", duration: "", cast: "",
+        director: i == 42 ? "Zed Person" : "", imdbID: "", categoryID: "", categoryName: i % 10 == 0 ? "Kids" : "Drama", streamURL: nil,
+        containerExtension: "", serverID: Playlist.server))
 }
 
 /// Whether `body`, on another thread, ends while the catalog's connections are held.
@@ -25,6 +31,23 @@ func ends(_ store: VODCatalogStore, holdingRows: Bool, within seconds: Double,
         ended = done.wait(timeout: .now() + seconds) == .success
     }
     return ended
+}
+
+/// Runs `sql` on a connection of its own and returns every row's last column.
+@discardableResult
+func raw(_ sql: String) -> [String] {
+    var db: OpaquePointer?
+    var stmt: OpaquePointer?
+    var out: [String] = []
+    sqlite3_open(AppCacheDirectory.url.appendingPathComponent("vod-catalog.sqlite").path, &db)
+    sqlite3_busy_timeout(db, 5_000)
+    if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK { check(false, "sql: \(String(cString: sqlite3_errmsg(db)))") }
+    while sqlite3_step(stmt) == SQLITE_ROW {
+        out.append(sqlite3_column_text(stmt, sqlite3_column_count(stmt) - 1).map { String(cString: $0) } ?? "")
+    }
+    sqlite3_finalize(stmt)
+    sqlite3_close(db)
+    return out
 }
 
 let total = 5_000
@@ -105,6 +128,71 @@ for suffix in ["", "-wal", "-shm"] {
 let purged = VODCatalogStore()
 await purged.writePage((0..<total).reversed().map(movie), playlistKey: "p1", kind: .movie, generation: 1)
 check(await purged.savedLibrary(query) == nil, "an order saved for a purged database is not shown")
+
+// Order and filters, against the same rows sorted here
+let hiding = with { $0.hiddenGroups = ["Kids"]; $0.hiddenTitleKeys = ["movie|k1", "movie|k2", "series|k3"] }
+let shown: [Int] = (3..<total).filter { $0 % 10 != 0 }
+let expected: [VODDisplayItem] = shown.map { movie($0) }
+func ids(_ list: VODWindowList) -> [String] { (0..<list.count).map { list[$0].id } }
+
+/// Whether `a` comes before `b` in `sort`; ties go by name.
+func comes(_ a: VODDisplayItem, before b: VODDisplayItem, in sort: String) -> Bool {
+    let byName = a.name < b.name
+    switch sort {
+    case "titleZA":
+        return !byName
+    case "yearNewest":
+        let x = Int(a.releaseYear) ?? -1, y = Int(b.releaseYear) ?? -1
+        return x == y ? byName : x > y
+    case "yearOldest":
+        let x = Int(a.releaseYear) ?? 9_999, y = Int(b.releaseYear) ?? 9_999
+        return x == y ? byName : x < y
+    case "ratingHigh":
+        let x = Double(a.rating) ?? -1, y = Double(b.rating) ?? -1
+        return x == y ? byName : x > y
+    default:
+        return byName
+    }
+}
+
+for sort in ["titleAZ", "titleZA", "yearNewest", "yearOldest", "ratingHigh"] {
+    var q = hiding
+    q.sortRaw = sort
+    let got = ids(await purged.buildLibrary(q))
+    let want: [String] = expected.sorted { comes($0, before: $1, in: sort) }.map { $0.id }
+    check(got == want, "\(sort) lists the right titles in order")
+}
+
+// Search: part of a word, in title order, and the director too
+let found = await purged.search(playlistKey: "p1", kind: .movie, query: "TLE 0001")
+check(found.map { $0.id } == ["k10", "k12", "k14", "k16", "k18", "k11", "k13", "k15", "k17", "k19"],
+      "search finds part of a word, in title order: \(found.map { $0.id })")
+let directed = await purged.search(playlistKey: "p1", kind: .movie, query: "ed pers")
+check(directed.map { $0.id } == ["k42"], "search covers the director")
+
+// Every order is read from the list index alone
+for order in ["sortKey ASC, id ASC", "sortKey DESC, id ASC", "(year IS NULL) ASC, year DESC, sortKey ASC",
+              "COALESCE(ratingValue, -1.0) DESC, sortKey ASC", "(addedAt IS NULL) ASC, addedAt DESC, sortKey ASC"] {
+    let plan = raw("EXPLAIN QUERY PLAN SELECT id, bucket FROM vod_title WHERE playlistKey = 'p1' AND kind = 'm' "
+                   + "AND (category IS NULL OR category NOT IN ('Kids')) ORDER BY " + order)
+    check(plan.contains { $0.contains("COVERING INDEX idx_vod_title_list") }, "\(order) reads titles' rows: \(plan)")
+}
+
+// A refresh rewrites only what changed
+raw("CREATE TABLE rewritten (itemKey TEXT)")
+raw("CREATE TRIGGER count_rewrites AFTER UPDATE OF title ON vod_title BEGIN INSERT INTO rewritten VALUES (new.itemKey); END")
+let page = (0..<500).map { movie($0, plot: $0 == 7 ? "New plot" : "") }
+check(await purged.writePage(page, playlistKey: "p1", kind: .movie, generation: 2) == 500, "unchanged titles count as refreshed")
+check(raw("SELECT itemKey FROM rewritten") == ["k7"], "only the changed title is rewritten")
+check(await purged.items(playlistKey: "p1", kind: .movie, ids: ["k7"])["k7"]?.movie?.plot == "New plot", "with its new details")
+check(await purged.finishSweep(playlistKey: "p1", kind: .movie, generation: 2) == total - 500, "and the sweep keeps every title it saw")
+
+// A library from before the list index
+raw("DROP INDEX idx_vod_title_list")
+raw("CREATE INDEX idx_vod_title_sort ON vod_title(playlistKey, kind, sortKey)")
+check(await VODCatalogStore().buildLibrary(query).count == 500, "an older library opens")
+let indexes = raw("SELECT name FROM sqlite_master WHERE type = 'index'")
+check(indexes.contains("idx_vod_title_list") && !indexes.contains("idx_vod_title_sort"), "with the new index in place of the old")
 
 try? FileManager.default.removeItem(at: AppCacheDirectory.url)
 if failures > 0 { print("\(failures) of \(checks) checks failed"); exit(1) }
