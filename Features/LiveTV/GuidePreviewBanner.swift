@@ -4,10 +4,11 @@ import SwiftUI
 // MARK: - Channel Preview banner
 
 /// Live TV layout "Channel Preview" (Logan 2026-09-05): a banner above the
-/// guide grid for the FOCUSED programme. Every line of text comes from the
+/// guide grid for the FOCUSED programme. Its text comes from the
 /// `GuideProgram` the cell already holds, handed over synchronously on the
-/// focus change, so the banner never waits on anything. Only the artwork
-/// arrives later, fading in over the text; a miss leaves the slot empty.
+/// focus change, so the banner never waits on anything. Only the artwork and
+/// the original air date arrive later, from one request; a miss leaves them
+/// out.
 /// Focused-programme state for the Channel Preview banner, lifted OUT of both
 /// EPGGuideView's and ChannelListView's `@State` (Logan 2026-09-12 lag hunt).
 ///
@@ -372,12 +373,19 @@ struct GuidePreviewBanner: View {
                     Text("·").foregroundColor(Color.contrastText(.textTertiary))
                     Text(se)
                 }
+                if let aired = artCache.cachedFirstAired(programID: program.programID) {
+                    Text("·").foregroundColor(Color.contrastText(.textTertiary))
+                    // Truncates before the time and badges when large text
+                    // or the mini player leaves the row too narrow.
+                    Text(firstAiredLabel(aired)).layoutPriority(-1)
+                }
                 if showEpgBadges {
                     EPGFlagsRow(isLiveBroadcast: program.isLiveBroadcast, isNew: program.isNew,
                                 isPremiere: program.isPremiere, isFinale: program.isFinale,
                                 isRepeat: program.isRepeat, compact: false)
                 }
             }
+            .lineLimit(1)
             .scaledFont(.system(size: 20, weight: .medium).subtext())
             .foregroundColor(Color.contrastText(.textSecondary))
             if !program.description.isEmpty {
@@ -396,6 +404,14 @@ struct GuidePreviewBanner: View {
                 .focused($descriptionFocused)
                 .onChange(of: descriptionFocused) { _, f in onDescriptionFocusChange?(f) }
             }
+        }
+    }
+
+    /// A bare year needs no label; a full date would read as the airing's.
+    private func firstAiredLabel(_ aired: ProgramFirstAired) -> String {
+        switch aired {
+        case .day: return "First aired \(aired.value)"
+        case .year: return aired.value
         }
     }
 
@@ -431,7 +447,8 @@ private struct BannerTextButtonStyle: ButtonStyle {
 
 /// TMDB landscape art per programme title, in memory for the session. A
 /// title is looked up once; until it lands (or misses) the banner shows no
-/// art. Nothing here ever blocks the banner's text.
+/// art. Also keeps the original air date that arrives with Dispatcharr's art.
+/// Nothing here ever blocks the banner's text.
 @MainActor
 final class GuidePreviewArtCache: ObservableObject {
     static let shared = GuidePreviewArtCache()
@@ -498,6 +515,14 @@ final class GuidePreviewArtCache: ObservableObject {
         return nil
     }
 
+    /// Original air date this session already loaded for a program; starts
+    /// no lookup. The bulk guide grid leaves it out, so it is kept from the
+    /// same detail response that carries the art.
+    func cachedFirstAired(programID: Int?) -> ProgramFirstAired? {
+        programID.flatMap { firstAiredEntries[$0] }
+    }
+
+    private var firstAiredEntries: [Int: ProgramFirstAired] = [:]
     private var detailEntries: [Int: URL?] = [:]
     private var detailInFlight: Set<Int> = []
     /// Detail lookups that failed or 404ed without a match: not a cached
@@ -528,7 +553,8 @@ final class GuidePreviewArtCache: ObservableObject {
             // for the session), only paused for retryAfter.
             switch await DispatcharrProgramDetailResolver.load(
                 api: api, programID: pid, start: start, channelID: channelID, title: title) {
-            case .found(_, let raw):
+            case .found(let detail, let raw):
+                firstAiredEntries[pid] = detail?.firstAired
                 let found = raw.flatMap { VODService.resolveImageURL($0, base: baseURL, size: "w780") }
                 detailEntries[pid] = .some(found)
                 detailFailedAt[pid] = nil

@@ -229,6 +229,8 @@ struct ProgramInfoView: View {
     /// Rerun flag lazily enriched from /api/epg/programs/<id>/ - the bulk
     /// grid Direct Connect guides ride carries no repeat field (mikec79).
     @State private var enrichedRepeat = false
+    /// Original air date (or year), only in /api/epg/programs/<id>/.
+    @State private var firstAired: ProgramFirstAired? = nil
     @State private var isLoadingCategory: Bool = false
 
     /// Program poster, resolved from the Dispatcharr program detail
@@ -583,6 +585,11 @@ struct ProgramInfoView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                // Its own row: a fifth column doesn't fit a phone's width.
+                if let firstAired {
+                    phoneFact(title: firstAired.title, value: firstAired.value)
+                        .padding(.vertical, 2)
+                }
             }
             if let rec = target.recording {
                 Section("Recording") {
@@ -665,7 +672,8 @@ struct ProgramInfoView: View {
         debugLog("📺 ProgramInfo lazy-load entry: title='\(target.title.prefix(40))' category.empty=\(target.category.isEmpty) programID=\(pidStr)")
         // Fetch the detail when EITHER the category pills are still
         // missing OR we don't yet have a poster (the detail call
-        // carries both, so one request serves both needs).
+        // carries both, so one request serves both needs). The original
+        // air date rides along: no poster is final before detail answers.
         let categoryNeeded = target.category.isEmpty && loadedCategory == nil
         let posterNeeded = posterURL == nil || posterIsFeed
         guard categoryNeeded || posterNeeded else {
@@ -741,6 +749,8 @@ struct ProgramInfoView: View {
         // The bulk grid has no repeat field, but this endpoint does:
         // surface REPEAT on Direct Connect (mikec79, 2026-08-19).
         if detail.isPreviouslyShown { enrichedRepeat = true }
+        firstAired = detail.firstAired
+        debugLog("📺 ProgramInfo first aired: \(detail.firstAired.map { "\($0.title) \($0.value)" } ?? "not in feed")")
     }
 
     /// Feed art, first link in the chain and the same one
@@ -845,6 +855,9 @@ struct ProgramInfoView: View {
                 if let episodeLabel {
                     LabeledContent("Episode", value: episodeLabel)
                 }
+                if let firstAired {
+                    LabeledContent(firstAired.title, value: firstAired.value)
+                }
             }
             if let rec = target.recording {
                 Section("Recording") {
@@ -941,6 +954,9 @@ struct ProgramInfoView: View {
                         infoColumn(title: "Duration", value: durationLabel)
                         if let episodeLabel {
                             infoColumn(title: "Episode", value: episodeLabel)
+                        }
+                        if let firstAired {
+                            infoColumn(title: firstAired.title, value: firstAired.value)
                         }
                     }
                     .padding(.top, 6)
