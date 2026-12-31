@@ -5411,8 +5411,15 @@ struct DispatcharrProgramDetail: Decodable {
     /// (mikec79, Discord 2026-08-19).
     let isPreviouslyShown: Bool
 
+    /// When the program first aired, or its year when that is all the feed
+    /// has. nil when the feed carries neither.
+    let firstAired: ProgramFirstAired?
+
     enum CodingKeys: String, CodingKey {
         case id, categories, rating
+        case originalAirDate = "original_air_date"
+        case productionDate = "production_date"
+        case startTime = "start_time"
         case icon, images
         case customProperties = "custom_properties"
         case posterURL = "poster_url"
@@ -5434,6 +5441,10 @@ struct DispatcharrProgramDetail: Decodable {
             .compactMap { $0.url }.first
         posterURL = try? c.decode(String.self, forKey: .posterURL)
         isPreviouslyShown = (try? c.decodeIfPresent(Bool.self, forKey: .isPreviouslyShown)) ?? false
+        firstAired = ProgramFirstAired(
+            originalAirDate: try? c.decode(String.self, forKey: .originalAirDate),
+            productionDate: try? c.decode(String.self, forKey: .productionDate),
+            airingStart: (try? c.decode(DispatcharrDateValue.self, forKey: .startTime))?.toDate())
         // tmdb_id can be Int or String depending on source.
         if let s = try? c.decode(String.self, forKey: .tmdbID) {
             tmdbID = s
@@ -5454,6 +5465,84 @@ struct DispatcharrProgramDetail: Decodable {
         }
         return nil
     }
+}
+
+/// The original air date of a program, as precise as the feed allows.
+enum ProgramFirstAired: Equatable {
+    /// Midnight UTC of the calendar day the feed names.
+    case day(Date)
+    case year(Int)
+
+    /// `originalAirDate` wins over `productionDate` (XMLTV `<date>`). Some
+    /// feeds put the current airing's own day in `<date>`, which says nothing
+    /// about when the program first aired, so that day is ignored.
+    init?(originalAirDate: String?, productionDate: String?, airingStart: Date?) {
+        if let raw = originalAirDate, let parsed = Self.parse(raw) {
+            self = parsed
+        } else if let raw = productionDate, let parsed = Self.parse(raw),
+                  !parsed.isDay(ofAiring: airingStart) {
+            self = parsed
+        } else {
+            return nil
+        }
+    }
+
+    /// True when this day could be the airing's local calendar day. The feed's
+    /// time zone is unknown, and a local day's midnight UTC is always within
+    /// 36 hours of any moment in that day.
+    private func isDay(ofAiring start: Date?) -> Bool {
+        guard case .day(let day) = self, let start else { return false }
+        return abs(start.timeIntervalSince(day)) < 36 * 3600
+    }
+
+    var title: String {
+        switch self {
+        case .day: return "First Aired"
+        case .year: return "Year"
+        }
+    }
+
+    var value: String {
+        switch self {
+        case .day(let date): return Self.dayFormatter.string(from: date)
+        case .year(let year): return String(year)
+        }
+    }
+
+    /// Reads the calendar day of an XMLTV ("19920406000000 +0000") or ISO
+    /// ("1992-04-06") date, or just the year when there is no valid day
+    /// ("1992", "199204"). The time and zone are ignored so the day never
+    /// shifts with the viewer's time zone.
+    private static func parse(_ raw: String) -> ProgramFirstAired? {
+        let digits = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "")
+            .prefix { $0.isASCII && $0.isNumber }
+        guard digits.count >= 4, let year = Int(digits.prefix(4)), year >= earliestYear else { return nil }
+        if digits.count >= 8, let date = wireDayFormatter.date(from: String(digits.prefix(8))) {
+            return .day(date)
+        }
+        return .year(year)
+    }
+
+    /// Older than any film, so an earlier year is feed junk ("1000").
+    private static let earliestYear = 1800
+
+    private static let wireDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyyMMdd"
+        return f
+    }()
+
+    /// UTC to match `wireDayFormatter`; the text follows the user's locale.
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f
+    }()
 }
 
 enum DispatcharrDateValue: Decodable {
