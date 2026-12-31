@@ -126,6 +126,9 @@ struct MultiviewContainerView: View {
     /// the bottom-chrome focus/pin machinery. True = show the stream list
     /// in place of the options list while `showTVOptions` stays true.
     @State private var streamPickerVisible: Bool = false
+    /// A Switch Stream row is lifted for reordering: Back belongs to the
+    /// picker (it cancels the move), not to the panel ladder.
+    @State private var switchStreamRowLifted = false
 
     #if os(tvOS)
     /// tvOS ONLY: the shared D-pad left/right scrub for live rewind and
@@ -734,13 +737,17 @@ struct MultiviewContainerView: View {
                         onSwitched: { id in
                             switchedStreamChannelUUID = uuid
                             switchedStreamID = id
-                        }
+                        },
+                        onRowLiftedChange: { switchStreamRowLifted = $0 }
                     )
                     .id(audioTile.id)
                     // Hide the top-left ChannelInfoBanner while the
                     // picker is up; it otherwise covers the title.
                     .onAppear { nowPlaying.switchStreamIsVisible = true }
-                    .onDisappear { nowPlaying.switchStreamIsVisible = false }
+                    .onDisappear {
+                        nowPlaying.switchStreamIsVisible = false
+                        switchStreamRowLifted = false
+                    }
                 } else {
                     containerOptionsPanel(audioStore: audioStore)
                     // v1.6.12 (GH #11 follow-up): trap D-pad navigation
@@ -2167,6 +2174,13 @@ struct MultiviewContainerView: View {
                 showStreamInfo = false
             }
             chromeState.reportInteraction()
+            return
+        }
+        if switchStreamRowLifted {
+            DebugLogger.shared.log(
+                "[MV-Cmd]   → branch: Switch Stream row lifted → the picker cancels the move",
+                category: "Playback", level: .info
+            )
             return
         }
         if showTVOptions {
