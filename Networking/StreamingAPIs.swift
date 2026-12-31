@@ -3160,6 +3160,18 @@ struct DispatcharrAPI {
                                 firstPath: "/api/epg/epgdata/?page_size=500")
     }
 
+    /// One EPGData row, without paging through the whole table.
+    func getEPGData(id: Int) async throws -> DispatcharrEPGData {
+        var request = URLRequest(url: try buildURL(path: "/api/epg/epgdata/\(id)/"), timeoutInterval: 30)
+        request.httpMethod = "GET"
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        let (data, response) = try await dataWithJWTRetry(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw APIError.serverError((response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        return try Self.jsonDecoder.decode(DispatcharrEPGData.self, from: data)
+    }
+
     /// Fetches one program's rich detail (categories, rating, etc.)
     /// from `/api/epg/programs/<id>/`. v1.6.22 uses this to recover
     /// the `<category>` data that `/api/epg/grid/` deliberately
@@ -7611,6 +7623,13 @@ enum DispatcharrProgramDetailResolver {
         case failed
     }
 
+    /// tvg_id of the guide entry Dispatcharr links to the channel. nil when
+    /// there is none or the request fails: the channel's own keys still apply.
+    private static func linkedGuideTVGID(api: DispatcharrAPI, channel: ChannelDisplayItem?) async -> String? {
+        guard let epgDataID = channel?.dispatcharrEPGDataID else { return nil }
+        return try? await api.getEPGData(id: epgDataID).tvgID
+    }
+
     static func load(api: DispatcharrAPI, programID pid: Int, start: Date?,
                      channelID: String?, title: String) async -> Outcome {
         let id = currentID(pid)
@@ -7623,8 +7642,11 @@ enum DispatcharrProgramDetailResolver {
                 return .notFound
             }
             let ch = channelID.flatMap { cid in ChannelStore.shared.channels.first { $0.id == cid } }
-            // The channel's EPG keys: its tvg_id and (dummy EPG) its UUID.
-            let keys = Set([ch?.tvgID, ch?.uuid].compactMap { $0?.lowercased() }.filter { !$0.isEmpty })
+            // The channel's EPG keys: its linked guide entry's tvg_id (what the
+            // grid keys programs by, often not the channel's own), its tvg_id
+            // and (dummy EPG) its UUID.
+            let guideTVGID = await linkedGuideTVGID(api: api, channel: ch)
+            let keys = Set([guideTVGID, ch?.tvgID, ch?.uuid].compactMap { $0?.lowercased() }.filter { !$0.isEmpty })
             func startsAtStart(_ d: Date?) -> Bool { d.map { abs($0.timeIntervalSince(start)) < 1 } ?? false }
             func strict(_ p: DispatcharrCurrentProgram) -> Bool {
                 guard startsAtStart(p.startTime?.toDate()) else { return false }

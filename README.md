@@ -505,7 +505,7 @@ numeric id or session token; reverse proxies usually need a wildcard there.
 | 22 | Channels and guide | `/api/epg/programs/search/` | every program airing now, with categories, in pages of up to 500 (`airing_at`, `fields`, `page_size`, `page`), for tinted guide cards |
 | 23 | Channels and guide | `/api/epg/programs/<id>/` | one program's full detail (categories, rating) for tinted cards and the info sheet |
 | 24 | Channels and guide | `/api/epg/current-programs/` | what is airing now on a set of channels (Live TV cards, Top Shelf) |
-| 25 | Channels and guide | `/api/epg/epgdata/` | the EPG channel rows that map tvg ids to EPG sources |
+| 25 | Channels and guide | `/api/epg/epgdata/` | the EPG channel rows that map tvg ids to EPG sources (one row, `/api/epg/epgdata/<id>/`, to find a program again after an EPG refresh changed its id) |
 | 26 | Channels and guide | `/api/epg/sources/` | the server's EPG sources, layered onto the guide |
 | 27 | Channels and guide | `/api/m3u/accounts/` | source account names shown next to streams and in the VOD version picker |
 | 28 | DVR | `/api/channels/recordings/` | list and schedule recordings |
